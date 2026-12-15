@@ -1,6 +1,6 @@
 {
-  "name": "QAXALE V3",
-  "description": "Simplifying and applying the pure accumulated knowledge of the world for major local learners through interpretive intelligence, STEM deconstruction, and autonomous tools in Afaan Oromoo and English.",
+  "name": "QAXALE — Afaan Oromoo-First AI Intelligence Platform",
+  "description": "Afaan Oromoo-first advanced general-purpose AI intelligence platform by ORONID TECH for conversation, translation, research, learning, coding, document analysis, and autonomous reasoning.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

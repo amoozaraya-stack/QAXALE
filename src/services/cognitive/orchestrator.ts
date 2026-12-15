@@ -224,26 +224,50 @@ export class CognitiveOrchestrator {
     // 6. FINAL VERIFICATION & PACKAGING
     emitPhase("FINAL_VERIFICATION");
     const isOm = language === "om";
+    const objLower = objective.toLowerCase();
+    const isRiskTask =
+      domain === "sports" ||
+      objLower.includes("monte carlo") ||
+      objLower.includes("kelly") ||
+      objLower.includes("odds") ||
+      objLower.includes("bankroll") ||
+      objLower.includes("ruin");
 
     state.finalAnswer = {
       summary: isOm
-        ? `Xiinxalli otoonoomasii kaayyoo "${objective}" irratti xumurameera. Ragaan qabatamaa walitti qabamee herrega carraatiin madaalameera.`
-        : `Cognitive multi-agent evaluation completed for "${objective}". Empirical evidence and stochastic bounds verified.`,
+        ? `Xiinxalli otoonoomasii kaayyoo "${objective}" irratti xumurameera. Ragaan qabatamaa walitti qabamee madaalameera.`
+        : `Cognitive multi-agent evaluation completed for "${objective}". Verified evidence and reasoning bounds checked.`,
       verifiedClaims: state.evidenceStore.map((e) => e.snippet.slice(0, 100)),
-      caveatsAndLimitations: [
-        "Historical statistical patterns represent calibrated probability distributions, never guarantees.",
-        "Strict anti-chasing capital boundaries enforced.",
-      ],
-      directives: [
-        {
-          title: "Enforce Safe Capital Allocation",
-          priority: "high",
-        },
-        {
-          title: "Monitor Outcome Variance",
-          priority: "medium",
-        },
-      ],
+      caveatsAndLimitations: isRiskTask
+        ? [
+            "Historical statistical patterns represent calibrated probability distributions, never guarantees.",
+            "Strict anti-chasing capital boundaries enforced.",
+          ]
+        : [
+            "Separate verified facts from model estimates and stated assumptions.",
+            "Validate critical conclusions against primary sources before execution.",
+          ],
+      directives: isRiskTask
+        ? [
+            {
+              title: "Enforce Safe Capital Allocation",
+              priority: "high",
+            },
+            {
+              title: "Monitor Outcome Variance",
+              priority: "medium",
+            },
+          ]
+        : [
+            {
+              title: "Apply First-Principles Findings",
+              priority: "high",
+            },
+            {
+              title: "Verify Assumptions in Practice",
+              priority: "medium",
+            },
+          ],
     };
 
     state.status = "completed";

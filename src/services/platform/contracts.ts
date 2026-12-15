@@ -23,6 +23,13 @@ export type ModuleStatus =
   | "disabled"
   | "error";
 
+export type SpecialistReadinessStatus =
+  | "available"
+  | "tested"
+  | "limited"
+  | "unavailable"
+  | "under_development";
+
 export interface ModuleMetadata {
   id: string;
   name: string;
@@ -33,11 +40,16 @@ export interface ModuleMetadata {
   author: string;
   tags: string[];
   capabilities: string[];
+  readinessState?: SpecialistReadinessStatus;
+  requiredDependencies?: string[];
+  evaluationCriteria?: string[];
+  errorHandlingPolicy?: string;
   documentationUrl?: string;
 }
 
 export interface ModuleHealthCheck {
   healthy: boolean;
+  readinessState?: SpecialistReadinessStatus;
   latencyMs: number;
   message?: string;
   details?: Record<string, any>;

@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { getFirestore } from "firebase/firestore";
+import { initializeFirestore, getFirestore, Firestore } from "firebase/firestore";
 import {
   getAuth,
   signInAnonymously,
@@ -17,10 +17,24 @@ import firebaseConfig from "../../firebase-applet-config.json";
 // Initialize Firebase App
 const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 
-// Initialize Firestore with custom database ID if present in config
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+// Initialize Firestore with long-polling enabled for reliable connectivity
+// behind reverse proxies, Cloud Run, and sandboxed iframes, while preserving custom databaseId
+function createFirestoreInstance(): Firestore {
+  const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+      },
+      databaseId
+    );
+  } catch {
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  }
+}
+
+export const db = createFirestoreInstance();
 
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
@@ -73,10 +87,30 @@ export async function logoutUser(): Promise<void> {
 }
 
 /**
- * Subscribe to auth state changes
+ * Subscribe to auth state changes with error handling and fallback
  */
-export function subscribeToAuthState(callback: (user: FirebaseUser | null) => void) {
-  return onAuthStateChanged(auth, callback);
+export function subscribeToAuthState(
+  callback: (user: FirebaseUser | null) => void,
+  onError?: (error: Error) => void
+) {
+  try {
+    return onAuthStateChanged(
+      auth,
+      callback,
+      (error) => {
+        console.warn("[QAXALE Firebase Auth] onAuthStateChanged error:", error);
+        if (onError) {
+          onError(error);
+        } else {
+          callback(null);
+        }
+      }
+    );
+  } catch (err: any) {
+    console.error("[QAXALE Firebase Auth] Failed to attach auth listener:", err);
+    callback(null);
+    return () => {};
+  }
 }
 
 /**

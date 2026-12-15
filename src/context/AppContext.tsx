@@ -16,6 +16,11 @@ import {
   SemanticMemoryItem,
   EpisodicMemory,
   MemoryCategory,
+  EngagementProfile,
+  SituationalAlert,
+  SituationalAssessment,
+  ResponseBrevity,
+  ReadinessReport,
 } from "../types";
 import {
   syncUserProgressToFirestore,
@@ -38,12 +43,37 @@ import {
   generateEpisodeBriefFromServer,
 } from "../services/memoryService";
 import {
+  loadEngagementProfile,
+  recordInteractionSignal,
+  clearEngagementProfile,
+  saveEngagementProfile,
+} from "../services/engagementService";
+import { evaluateSituationalAlerts } from "../services/alertsService";
+import { contextCache } from "../services/contextCache";
+import {
   subscribeToAuthState,
   loginAsGuest,
   logoutUser,
   FirebaseUser,
 } from "../services/firebase";
-import { summarizeConversation } from "../services/api";
+import {
+  summarizeConversation,
+  getTelemetryHistory,
+  fetchOperationalReadiness,
+  getAuthHeaders,
+} from "../services/api";
+import {
+  prepareMission,
+  buildTaskCompletionReport,
+  taskContinuityManager,
+} from "../services/missionControl";
+import {
+  safeLocalStorageGet,
+  safeLocalStorageSet,
+  compactConversationsForLocalStorage,
+  makeWelcomeConversationId,
+  reportOperationalClientError,
+} from "../utils/safeBrowser";
 
 interface AppContextType {
   language: AppLanguage;
@@ -60,9 +90,19 @@ interface AppContextType {
   activeConversationId: string | null;
   setActiveConversationId: (id: string | null) => void;
   createConversation: (title?: string) => string;
-  addMessageToActiveConversation: (message: Omit<ChatMessage, "id" | "timestamp">) => void;
-  updateMessageInActiveConversation: (messageId: string, updates: Partial<ChatMessage>) => void;
+  addMessageToActiveConversation: (
+    message: Omit<ChatMessage, "id" | "timestamp">,
+    targetConversationId?: string
+  ) => string;
+  updateMessageInActiveConversation: (
+    messageId: string,
+    updates: Partial<ChatMessage>,
+    persistToCloud?: boolean,
+    targetConversationId?: string
+  ) => void;
   deleteConversation: (id: string) => void;
+  persistenceNotice?: string | null;
+  clearPersistenceNotice?: () => void;
   translationHistory: TranslationHistoryItem[];
   addTranslationToHistory: (item: Omit<TranslationHistoryItem, "id" | "timestamp">) => void;
   clearTranslationHistory: () => void;
@@ -104,7 +144,27 @@ interface AppContextType {
   clearAllMemories: () => Promise<void>;
   extractMemoriesFromCurrentConversation: () => Promise<number>;
   generateCurrentEpisodeBrief: () => Promise<EpisodicMemory | null>;
-  // Autonomous Agent Platform
+  // Situational Intelligence, Engagement Signals & Alerts
+  engagementProfile: EngagementProfile;
+  situationalAlerts: SituationalAlert[];
+  dismissAlert: (alertId: string) => void;
+  refreshSituationalAlerts: (params?: {
+    assessment?: SituationalAssessment | null;
+    usedFallback?: boolean;
+  }) => void;
+  recordUserInteraction: (params: {
+    topic?: string;
+    featureTab?: NavTab;
+    isCorrection?: boolean;
+    brevity?: ResponseBrevity;
+    unfinishedObjective?: string;
+  }) => void;
+  clearEngagementData: () => void;
+  toggleEngagementTracking: (enabled: boolean) => void;
+  toggleAlerts: (enabled: boolean) => void;
+  // Autonomous Agent Platform & Operational Readiness
+  readinessReport: ReadinessReport | null;
+  refreshOperationalReadiness: () => Promise<void>;
   autonomousMissions: AutonomousMission[];
   activeMission: AutonomousMission | null;
   setActiveMission: (mission: AutonomousMission | null) => void;
@@ -114,7 +174,12 @@ interface AppContextType {
     objective: string;
     domain?: AutonomousDomain;
     autonomyMode?: "full" | "human-in-the-loop";
+    userApprovedConsequential?: boolean;
+    forceNew?: boolean;
+    resumeMissionId?: string;
   }) => Promise<AutonomousMission | null>;
+  resumeAutonomousMission: (missionId: string) => Promise<AutonomousMission | null>;
+  approvePendingMission: (missionId: string) => Promise<AutonomousMission | null>;
   abortAutonomousMission: () => void;
   deleteAutonomousMission: (id: string) => Promise<void>;
 }
@@ -122,19 +187,21 @@ interface AppContextType {
 const DEFAULT_USER_MEMORY: UserMemoryProfile = {
   knowledgeLevel: "intermediate",
   focusInterests: [
-    "Sports Odds & Probability",
-    "STEM & Computing",
-    "Responsible Decision Theory",
-    "Afaan Oromoo Linguistics",
+    "Artificial Intelligence & Reasoning",
+    "Afaan Oromoo Language & Translation",
+    "Coding & Software Engineering",
+    "Research, Learning & Documents",
   ],
-  riskTolerance: "conservative",
+  riskTolerance: "educational-only",
   bankrollLimitPct: 2.0,
   preferredTone: "concise-scientific",
   rememberedFacts: [
-    "Applies Half-Kelly capital allocation (max 1-2.5% stake) to prevent ruin",
-    "Prefers modern Afaan Oromoo explanations with English technical terms in parentheses",
-    "Emphasizes that probability is never certainty and forbids chasing losses",
+    "Prefers natural, modern Afaan Oromoo explanations with English technical terms in parentheses",
+    "Focuses on first-principles reasoning, practical problem-solving, and clear step-by-step teaching",
+    "Separates verified facts from estimates and communicates uncertainty honestly",
   ],
+  alertsEnabled: true,
+  engagementTrackingEnabled: true,
   updatedAt: Date.now(),
 };
 
@@ -143,10 +210,10 @@ const DEFAULT_SEMANTIC_MEMORIES: SemanticMemoryItem[] = [
     id: "mem-seed-1",
     userId: "local-user",
     category: "personalization",
-    content: "Applies Half-Kelly capital allocation (max 1-2.5% stake) to prevent gambler's ruin.",
+    content: "Prefers clear, first-principles reasoning that distinguishes verified facts from estimates and breaks complex ideas into actionable steps.",
     confidence: 1.0,
     source: "system",
-    tags: ["risk", "kelly", "bankroll"],
+    tags: ["reasoning", "first-principles", "clarity"],
     isActive: true,
     createdAt: Date.now() - 86400000,
     updatedAt: Date.now() - 86400000,
@@ -167,10 +234,10 @@ const DEFAULT_SEMANTIC_MEMORIES: SemanticMemoryItem[] = [
     id: "mem-seed-3",
     userId: "local-user",
     category: "interests",
-    content: "Focused on sports odds probability education, empirical mathematics, and first-principles algorithm design.",
+    content: "Focused on Afaan Oromoo & English AI intelligence, software development, scientific research, and strategic decision-making.",
     confidence: 0.9,
     source: "system",
-    tags: ["odds", "probability", "algorithms"],
+    tags: ["ai", "afaan-oromoo", "coding", "research"],
     isActive: true,
     createdAt: Date.now() - 86400000,
     updatedAt: Date.now() - 86400000,
@@ -189,17 +256,22 @@ const DEFAULT_PROGRESS: UserProgress = {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-const INITIAL_CONVERSATION: Conversation = {
-  id: "conv-welcome",
-  title: "Simannaa Qaxale AI",
-  createdAt: Date.now() - 3600000,
-  updatedAt: Date.now() - 3600000,
-  language: "om",
-  messages: [
-    {
-      id: "msg-welcome-1",
-      role: "assistant",
-      content: `Akkam jirtu! Ani **QAXALE** (Qaxalee) dha — Gargaaraa fi Barsiisaa keessan kan Hubannoo Nam-tolchee (AI), Saganteessuu fi Teeknolojii Dijitaalaa Afaan Oromootiin.
+function createWelcomeConversation(
+  userId?: string | null,
+  lang: AppLanguage = "om"
+): Conversation {
+  const now = Date.now() - 3600000;
+  return {
+    id: makeWelcomeConversationId(userId),
+    title: lang === "en" ? "Welcome to QAXALE AI" : "Simannaa Qaxale AI",
+    createdAt: now,
+    updatedAt: now,
+    language: lang,
+    messages: [
+      {
+        id: "msg-welcome-1",
+        role: "assistant",
+        content: `Akkam jirtu! Ani **QAXALE** (Qaxalee) dha — Gargaaraa fi Barsiisaa keessan kan Hubannoo Nam-tolchee (AI), Saganteessuu fi Teeknolojii Dijitaalaa Afaan Oromootiin.
 
 Afaan Oromoo ykn Ingiliffaan waan barbaaddan na gaafachuu dandeessu:
 - 💡 **Barnoota**: "Koodingii akkamittiin jalqaba?"
@@ -208,10 +280,13 @@ Afaan Oromoo ykn Ingiliffaan waan barbaaddan na gaafachuu dandeessu:
 - 🌐 **Hiika**: Jechoota teeknolojii fi barruu hiikuu
 
 Maal irraa jalqabnu har'a?`,
-      timestamp: Date.now() - 3600000,
-    },
-  ],
-};
+        timestamp: now,
+      },
+    ],
+  };
+}
+
+const INITIAL_CONVERSATION: Conversation = createWelcomeConversation(null, "om");
 
 const INITIAL_AUTONOMOUS_MISSION: AutonomousMission = {
   id: "mission-init-knowledge-simplification",
@@ -401,7 +476,7 @@ const INITIAL_AUTONOMOUS_MISSION: AutonomousMission = {
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<AppLanguage>(() => {
-    const saved = localStorage.getItem("qaxale_lang");
+    const saved = safeLocalStorageGet("qaxale_lang");
     return (saved === "en" ? "en" : "om") as AppLanguage;
   });
 
@@ -413,10 +488,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [isAppInstalled, setIsAppInstalled] = useState(false);
   const [isFirestoreSynced, setIsFirestoreSynced] = useState(false);
+  const [persistenceNotice, setPersistenceNotice] = useState<string | null>(null);
+  const clearPersistenceNotice = () => setPersistenceNotice(null);
   const initialLoadRef = useRef(false);
 
   const [architecturePlans, setArchitecturePlans] = useState<ArchitecturePlan[]>(() => {
-    const saved = localStorage.getItem("qaxale_arch_plans");
+    const saved = safeLocalStorageGet("qaxale_arch_plans");
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -441,7 +518,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   useEffect(() => {
-    localStorage.setItem("qaxale_arch_plans", JSON.stringify(architecturePlans));
+    safeLocalStorageSet("qaxale_arch_plans", JSON.stringify(architecturePlans));
   }, [architecturePlans]);
 
   const addArchitecturePlan = (planData: Omit<ArchitecturePlan, "id" | "createdAt">) => {
@@ -511,11 +588,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [showAuthModal, setShowAuthModal] = useState(false);
 
   const [conversations, setConversations] = useState<Conversation[]>(() => {
-    const saved = localStorage.getItem("qaxale_conversations");
+    const saved = safeLocalStorageGet("qaxale_conversations");
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          // Migrate legacy shared "conv-welcome" ID cleanly so logged-in users don't collide on Firestore rules
+          return parsed.map((c: Conversation) =>
+            c?.id === "conv-welcome" ? { ...c, id: makeWelcomeConversationId(null) } : c
+          );
+        }
       } catch (e) {
         console.error(e);
       }
@@ -523,12 +605,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [INITIAL_CONVERSATION];
   });
 
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(
-    () => conversations[0]?.id || "conv-welcome"
+  const [activeConversationId, setActiveConversationIdState] = useState<string | null>(
+    () => conversations[0]?.id || INITIAL_CONVERSATION.id
   );
+  const activeConversationIdRef = useRef<string | null>(activeConversationId);
+  const setActiveConversationId = (id: string | null) => {
+    activeConversationIdRef.current = id;
+    setActiveConversationIdState(id);
+  };
 
   const [translationHistory, setTranslationHistory] = useState<TranslationHistoryItem[]>(() => {
-    const saved = localStorage.getItem("qaxale_translations");
+    const saved = safeLocalStorageGet("qaxale_translations");
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -550,7 +637,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [progress, setProgress] = useState<UserProgress>(() => {
-    const saved = localStorage.getItem("qaxale_progress");
+    const saved = safeLocalStorageGet("qaxale_progress");
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -562,7 +649,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [userMemory, setUserMemory] = useState<UserMemoryProfile>(() => {
-    const saved = localStorage.getItem("qaxale_user_memory");
+    const saved = safeLocalStorageGet("qaxale_user_memory");
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -580,12 +667,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   useEffect(() => {
-    localStorage.setItem("qaxale_user_memory", JSON.stringify(userMemory));
+    safeLocalStorageSet("qaxale_user_memory", JSON.stringify(userMemory));
   }, [userMemory]);
 
   // Advanced 3-Layer Memory States
   const [semanticMemories, setSemanticMemories] = useState<SemanticMemoryItem[]>(() => {
-    const saved = localStorage.getItem("qaxale_semantic_memories");
+    const saved = safeLocalStorageGet("qaxale_semantic_memories");
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -598,7 +685,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [episodicMemories, setEpisodicMemories] = useState<EpisodicMemory[]>(() => {
-    const saved = localStorage.getItem("qaxale_episodic_memories");
+    const saved = safeLocalStorageGet("qaxale_episodic_memories");
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -613,15 +700,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isMemoryExtracting, setIsMemoryExtracting] = useState(false);
 
   useEffect(() => {
-    localStorage.setItem("qaxale_semantic_memories", JSON.stringify(semanticMemories));
+    safeLocalStorageSet("qaxale_semantic_memories", JSON.stringify(semanticMemories));
   }, [semanticMemories]);
 
   useEffect(() => {
-    localStorage.setItem("qaxale_episodic_memories", JSON.stringify(episodicMemories));
+    safeLocalStorageSet("qaxale_episodic_memories", JSON.stringify(episodicMemories));
   }, [episodicMemories]);
 
   const [autonomousMissions, setAutonomousMissions] = useState<AutonomousMission[]>(() => {
-    const saved = localStorage.getItem("qaxale_autonomous_missions");
+    const saved = safeLocalStorageGet("qaxale_autonomous_missions");
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -638,21 +725,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const [isAgentRunning, setIsAgentRunning] = useState(false);
   const [agentStatusText, setAgentStatusText] = useState("");
+  const [readinessReport, setReadinessReport] = useState<ReadinessReport | null>(null);
+
+  const refreshOperationalReadiness = async () => {
+    try {
+      const payload = await fetchOperationalReadiness();
+      if (payload?.readiness) {
+        setReadinessReport(payload.readiness);
+      }
+    } catch (err) {
+      console.warn("[QAXALE] Readiness refresh failed safely:", err);
+    }
+  };
 
   useEffect(() => {
-    localStorage.setItem("qaxale_autonomous_missions", JSON.stringify(autonomousMissions));
+    void refreshOperationalReadiness();
+  }, []);
+
+  // Privacy-conscious engagement profile & evidence-based situational alerts
+  const [engagementProfile, setEngagementProfile] = useState<EngagementProfile>(() =>
+    loadEngagementProfile("local-guest", language)
+  );
+  const [situationalAlerts, setSituationalAlerts] = useState<SituationalAlert[]>([]);
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    safeLocalStorageSet("qaxale_autonomous_missions", JSON.stringify(autonomousMissions));
   }, [autonomousMissions]);
 
   // Load data for a specific user ID to guarantee strict multi-user isolation
   const hydrateForUser = async (userId: string) => {
     try {
-      const [cloudProgress, cloudConvs, cloudMissions, cloudMemories, cloudEpisodes] = await Promise.all([
+      const results = await Promise.allSettled([
         loadUserProgressFromFirestore(userId),
         loadConversationsFromFirestore(userId),
         loadAutonomousMissionsFromFirestore(userId),
         loadSemanticMemoriesFromFirestore(userId),
         loadEpisodicMemoriesFromFirestore(userId),
       ]);
+
+      const cloudProgress = results[0].status === "fulfilled" ? results[0].value : null;
+      const cloudConvs = results[1].status === "fulfilled" ? results[1].value : null;
+      const cloudMissions = results[2].status === "fulfilled" ? results[2].value : null;
+      const cloudMemories = results[3].status === "fulfilled" ? results[3].value : null;
+      const cloudEpisodes = results[4].status === "fulfilled" ? results[4].value : null;
 
       if (cloudProgress) {
         if (cloudProgress.progress) {
@@ -675,8 +791,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setConversations(cloudConvs);
         setActiveConversationId(cloudConvs[0]?.id || null);
       } else {
-        setConversations([INITIAL_CONVERSATION]);
-        setActiveConversationId(INITIAL_CONVERSATION.id);
+        const userWelcome = createWelcomeConversation(userId, language);
+        setConversations([userWelcome]);
+        setActiveConversationId(userWelcome.id);
       }
 
       if (cloudMissions && cloudMissions.length > 0) {
@@ -699,79 +816,132 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setEpisodicMemories([]);
       }
 
+      setEngagementProfile(loadEngagementProfile(userId, language));
+      setSituationalAlerts([]);
+      setDismissedAlertIds([]);
       setIsFirestoreSynced(true);
     } catch (err) {
-      console.warn("Hydration from Firestore deferred:", err);
+      console.warn("[QAXALE] Hydration from Firestore deferred:", err);
     }
   };
 
-  // Auth State Listener & Multi-User Session Manager
+  // Auth State Listener & Multi-User Session Manager with stuck-loading protection
   useEffect(() => {
     let isMounted = true;
-    const unsubscribe = subscribeToAuthState(async (fbUser: FirebaseUser | null) => {
-      if (!isMounted) return;
-      setIsAuthLoading(true);
 
-      if (fbUser) {
-        const profile: AuthUserProfile = {
-          uid: fbUser.uid,
-          email: fbUser.email,
-          displayName: fbUser.displayName,
-          photoURL: fbUser.photoURL,
-          isAnonymous: fbUser.isAnonymous,
-          providerId: fbUser.providerData?.[0]?.providerId || (fbUser.isAnonymous ? "anonymous" : "password"),
-        };
-        setCurrentUser(profile);
-        await hydrateForUser(fbUser.uid);
-      } else {
-        if (isMounted) {
-          setCurrentUser(null);
-          setIsFirestoreSynced(false);
-        }
-      }
-
+    // Safety timeout: Ensure isAuthLoading always resets within 4 seconds even if network/SDK stalls
+    const authTimeout = setTimeout(() => {
       if (isMounted) {
         setIsAuthLoading(false);
       }
-    });
+    }, 4000);
+
+    const unsubscribe = subscribeToAuthState(
+      async (fbUser: FirebaseUser | null) => {
+        if (!isMounted) return;
+        setIsAuthLoading(true);
+
+        try {
+          if (fbUser) {
+            const profile: AuthUserProfile = {
+              uid: fbUser.uid,
+              email: fbUser.email,
+              displayName: fbUser.displayName,
+              photoURL: fbUser.photoURL,
+              isAnonymous: fbUser.isAnonymous,
+              providerId: fbUser.providerData?.[0]?.providerId || (fbUser.isAnonymous ? "anonymous" : "password"),
+            };
+            setCurrentUser(profile);
+            await hydrateForUser(fbUser.uid);
+          } else {
+            if (isMounted) {
+              setCurrentUser(null);
+              setIsFirestoreSynced(false);
+            }
+          }
+        } catch (authErr) {
+          console.warn("[QAXALE Auth] Session hydration error:", authErr);
+        } finally {
+          clearTimeout(authTimeout);
+          if (isMounted) {
+            setIsAuthLoading(false);
+          }
+        }
+      },
+      (error) => {
+        console.warn("[QAXALE Auth] Auth subscription failed:", error);
+        clearTimeout(authTimeout);
+        if (isMounted) {
+          setCurrentUser(null);
+          setIsFirestoreSynced(false);
+          setIsAuthLoading(false);
+        }
+      }
+    );
 
     return () => {
       isMounted = false;
+      clearTimeout(authTimeout);
       unsubscribe();
     };
   }, []);
 
   const logout = async () => {
     try {
+      const prevUid = currentUser?.uid;
       await logoutUser();
-      setConversations([INITIAL_CONVERSATION]);
-      setActiveConversationId(INITIAL_CONVERSATION.id);
+      if (prevUid) {
+        contextCache.invalidateUser(prevUid);
+      }
+      const guestWelcome = createWelcomeConversation(null, language);
+      setConversations([guestWelcome]);
+      setActiveConversationId(guestWelcome.id);
       setProgress(DEFAULT_PROGRESS);
       setUserMemory(DEFAULT_USER_MEMORY);
       setSemanticMemories(DEFAULT_SEMANTIC_MEMORIES);
       setEpisodicMemories([]);
       setAutonomousMissions([INITIAL_AUTONOMOUS_MISSION]);
       setActiveMission(INITIAL_AUTONOMOUS_MISSION);
+      setEngagementProfile(loadEngagementProfile("local-guest", language));
+      setSituationalAlerts([]);
+      setDismissedAlertIds([]);
+      setPersistenceNotice(null);
     } catch (err) {
       console.error("Logout error:", err);
+      reportOperationalClientError({
+        category: "app",
+        endpoint: "auth:logout",
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
   };
 
-  // Save to localStorage
+  // Save to localStorage safely (never crash app if quota is exceeded)
   useEffect(() => {
-    localStorage.setItem("qaxale_lang", language);
+    safeLocalStorageSet("qaxale_lang", language);
   }, [language]);
 
   useEffect(() => {
-    localStorage.setItem("qaxale_conversations", JSON.stringify(conversations));
-  }, [conversations]);
+    const res = safeLocalStorageSet("qaxale_conversations", JSON.stringify(conversations));
+    if (!res.ok && res.quotaExceeded) {
+      const compacted = compactConversationsForLocalStorage(conversations);
+      const retryRes = safeLocalStorageSet("qaxale_conversations", JSON.stringify(compacted));
+      if (!retryRes.ok) {
+        setPersistenceNotice(
+          language === "om"
+            ? "Kuusaan bilbilaa guuteera; seenaa haaraa qusachuuf suuraalee gurguddoo hin kuufamne."
+            : "Local browser storage quota reached; heavy attachments were compacted to preserve chat history."
+        );
+      }
+    }
+  }, [conversations, language]);
 
   useEffect(() => {
-    localStorage.setItem("qaxale_translations", JSON.stringify(translationHistory));
+    safeLocalStorageSet("qaxale_translations", JSON.stringify(translationHistory));
   }, [translationHistory]);
 
   useEffect(() => {
-    localStorage.setItem("qaxale_progress", JSON.stringify(progress));
+    safeLocalStorageSet("qaxale_progress", JSON.stringify(progress));
     // Background sync to Firestore with user memory profile if authenticated
     if (currentUser?.uid) {
       syncUserProgressToFirestore(progress, language, userMemory, currentUser.uid).catch(() => {});
@@ -796,7 +966,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const createConversation = (title?: string): string => {
-    const newId = `conv-${Date.now()}`;
+    const newId = `conv-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const newTitle =
       title ||
       (language === "om" ? `Waliin-haasaa Haaraa` : `New Conversation`);
@@ -808,24 +978,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       language,
       messages: [],
     };
+    activeConversationIdRef.current = newId;
+    setActiveConversationIdState(newId);
     setConversations((prev) => [newConv, ...prev]);
-    setActiveConversationId(newId);
     saveConversationToFirestore(newConv).catch(() => {});
     return newId;
   };
 
-  const addMessageToActiveConversation = (messageData: Omit<ChatMessage, "id" | "timestamp">) => {
+  const addMessageToActiveConversation = (
+    messageData: Omit<ChatMessage, "id" | "timestamp">,
+    targetConversationId?: string
+  ): string => {
+    const msgId = `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
     const msg: ChatMessage = {
       ...messageData,
-      id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      id: msgId,
       timestamp: Date.now(),
     };
 
+    const resolvedTargetId = targetConversationId || activeConversationIdRef.current;
+
     setConversations((prev) => {
-      let targetId = activeConversationId;
-      if (!targetId || !prev.find((c) => c.id === targetId)) {
-        // Create if needed
-        const newId = `conv-${Date.now()}`;
+      const existingTarget = resolvedTargetId ? prev.find((c) => c.id === resolvedTargetId) : undefined;
+      if (!existingTarget) {
+        const newId = resolvedTargetId || `conv-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
         const newConv: Conversation = {
           id: newId,
           title: messageData.content.slice(0, 30) || "Waliin-haasaa",
@@ -834,13 +1010,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           language,
           messages: [msg],
         };
-        setActiveConversationId(newId);
-        saveConversationToFirestore(newConv).catch(() => {});
+        activeConversationIdRef.current = newId;
+        setActiveConversationIdState(newId);
+        if (msg.content.trim()) {
+          saveConversationToFirestore(newConv).catch(() => {});
+        }
         return [newConv, ...prev];
       }
 
       const updated = prev.map((conv) => {
-        if (conv.id === targetId) {
+        if (conv.id === existingTarget.id) {
           const updatedMessages = [...conv.messages, msg];
           let updatedTitle = conv.title;
           if (conv.messages.length === 0 && messageData.role === "user") {
@@ -852,7 +1031,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             messages: updatedMessages,
             updatedAt: Date.now(),
           };
-          saveConversationToFirestore(updatedConv).catch(() => {});
+          // Avoid premature Firestore write for empty streaming placeholder messages
+          if (msg.content.trim()) {
+            saveConversationToFirestore(updatedConv).catch(() => {});
+          }
           return updatedConv;
         }
         return conv;
@@ -860,15 +1042,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       return updated;
     });
+
+    return msgId;
   };
 
-  const updateMessageInActiveConversation = (messageId: string, updates: Partial<ChatMessage>) => {
+  const updateMessageInActiveConversation = (
+    messageId: string,
+    updates: Partial<ChatMessage>,
+    persistToCloud: boolean = true,
+    targetConversationId?: string
+  ) => {
     setConversations((prev) => {
-      const targetId = activeConversationId;
-      if (!targetId) return prev;
+      // Match explicit targetConversationId first, or find the exact conversation owning messageId
+      // so switching tabs mid-stream never overwrites the wrong conversation.
+      const resolvedConv =
+        (targetConversationId && prev.find((c) => c.id === targetConversationId)) ||
+        prev.find((c) => c.messages.some((m) => m.id === messageId)) ||
+        prev.find((c) => c.id === activeConversationIdRef.current);
+
+      if (!resolvedConv) return prev;
 
       const updated = prev.map((conv) => {
-        if (conv.id === targetId) {
+        if (conv.id === resolvedConv.id) {
           const updatedMessages = conv.messages.map((m) => {
             if (m.id === messageId) {
               return { ...m, ...updates };
@@ -880,7 +1075,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             messages: updatedMessages,
             updatedAt: Date.now(),
           };
-          saveConversationToFirestore(updatedConv).catch(() => {});
+          if (persistToCloud) {
+            saveConversationToFirestore(updatedConv).catch(() => {});
+          }
           return updatedConv;
         }
         return conv;
@@ -893,8 +1090,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteConversation = (id: string) => {
     setConversations((prev) => {
       const filtered = prev.filter((c) => c.id !== id);
-      if (activeConversationId === id) {
-        setActiveConversationId(filtered[0]?.id || null);
+      if (activeConversationIdRef.current === id) {
+        const nextId = filtered[0]?.id || null;
+        activeConversationIdRef.current = nextId;
+        setActiveConversationIdState(nextId);
       }
       return filtered;
     });
@@ -902,6 +1101,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateUserMemory = (updates: Partial<UserMemoryProfile>) => {
+    contextCache.invalidateUser(currentUser?.uid || "local-guest");
     setUserMemory((prev) => {
       const updated = {
         ...prev,
@@ -917,6 +1117,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addRememberedFact = (fact: string) => {
     if (!fact.trim()) return;
+    contextCache.invalidateUser(currentUser?.uid || "local-guest");
     setUserMemory((prev) => {
       const trimmed = fact.trim();
       if (prev.rememberedFacts.includes(trimmed)) return prev;
@@ -933,6 +1134,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const removeRememberedFact = (index: number) => {
+    contextCache.invalidateUser(currentUser?.uid || "local-guest");
     setUserMemory((prev) => {
       const updated = {
         ...prev,
@@ -947,6 +1149,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearRememberedFacts = () => {
+    contextCache.invalidateUser(currentUser?.uid || "local-guest");
     setUserMemory((prev) => {
       const updated = {
         ...prev,
@@ -997,22 +1200,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addSemanticMemory = async (
     item: Omit<SemanticMemoryItem, "id" | "userId" | "createdAt" | "updatedAt">
   ) => {
+    const uid = currentUser?.uid || "local-user";
+    contextCache.invalidateUser(uid);
     const now = Date.now();
     const newMemory: SemanticMemoryItem = {
       ...item,
       id: `mem-${now}-${Math.random().toString(36).substring(2, 7)}`,
-      userId: currentUser?.uid || "local-user",
+      userId: uid,
       createdAt: now,
       updatedAt: now,
     };
 
     setSemanticMemories((prev) => [newMemory, ...prev]);
     if (currentUser?.uid) {
-      await saveSemanticMemoryToFirestore(newMemory, currentUser.uid);
+      try {
+        await saveSemanticMemoryToFirestore(newMemory, currentUser.uid);
+      } catch (err) {
+        reportOperationalClientError({
+          category: "db",
+          endpoint: "memory:add",
+          message: err instanceof Error ? err.message : String(err),
+        });
+        setPersistenceNotice(
+          language === "om"
+            ? "Yaadannoon kun bilbila irratti kuufameera; garuu duumessa (cloud) waliin wal-simuu hin dandeenye."
+            : "Memory saved locally, but cloud sync encountered an error."
+        );
+      }
     }
   };
 
   const updateSemanticMemory = async (id: string, updates: Partial<SemanticMemoryItem>) => {
+    contextCache.invalidateUser(currentUser?.uid || "local-guest");
     let updatedItem: SemanticMemoryItem | null = null;
     setSemanticMemories((prev) =>
       prev.map((m) => {
@@ -1024,24 +1243,72 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
     if (currentUser?.uid && updatedItem) {
-      await saveSemanticMemoryToFirestore(updatedItem, currentUser.uid);
+      try {
+        await saveSemanticMemoryToFirestore(updatedItem, currentUser.uid);
+      } catch (err) {
+        reportOperationalClientError({
+          category: "db",
+          endpoint: "memory:update",
+          message: err instanceof Error ? err.message : String(err),
+        });
+        setPersistenceNotice(
+          language === "om"
+            ? "Jijjiirama yaadannoo gara duumessaatti erguun hin milkoofne."
+            : "Updated locally, but syncing the memory change to the cloud failed."
+        );
+      }
     }
   };
 
   const deleteSemanticMemory = async (id: string) => {
+    contextCache.invalidateUser(currentUser?.uid || "local-guest");
+    const prevSnapshot = semanticMemories;
     setSemanticMemories((prev) => prev.filter((m) => m.id !== id));
     if (currentUser?.uid) {
-      await deleteSemanticMemoryFromFirestore(id, currentUser.uid);
+      try {
+        await deleteSemanticMemoryFromFirestore(id, currentUser.uid);
+      } catch (err) {
+        setSemanticMemories(prevSnapshot);
+        reportOperationalClientError({
+          category: "db",
+          endpoint: "memory:delete",
+          message: err instanceof Error ? err.message : String(err),
+        });
+        setPersistenceNotice(
+          language === "om"
+            ? "Yaadannoo kana haquun hin danda'amne; irra deebi'ii yaali."
+            : "Could not delete memory from cloud; local item was restored."
+        );
+      }
     }
   };
 
   const clearAllMemories = async () => {
+    contextCache.invalidateUser(currentUser?.uid || "local-guest");
+    const prevSemantic = semanticMemories;
+    const prevEpisodic = episodicMemories;
+    if (currentUser?.uid) {
+      try {
+        await clearAllMemoriesFromFirestore(currentUser.uid);
+      } catch (err) {
+        setSemanticMemories(prevSemantic);
+        setEpisodicMemories(prevEpisodic);
+        reportOperationalClientError({
+          category: "db",
+          endpoint: "memory:clear",
+          message: err instanceof Error ? err.message : String(err),
+        });
+        setPersistenceNotice(
+          language === "om"
+            ? "Yaadannoowwan duumessa irraa haquun hin danda'amne."
+            : "Failed to clear cloud memories; your existing memories were preserved."
+        );
+        return;
+      }
+    }
     setSemanticMemories([]);
     setEpisodicMemories([]);
     clearRememberedFacts();
-    if (currentUser?.uid) {
-      await clearAllMemoriesFromFirestore(currentUser.uid);
-    }
   };
 
   const extractMemoriesFromCurrentConversation = async (): Promise<number> => {
@@ -1080,6 +1347,76 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return 0;
     } finally {
       setIsMemoryExtracting(false);
+    }
+  };
+
+  const dismissAlert = (alertId: string) => {
+    setDismissedAlertIds((prev) => [...prev, alertId]);
+    setSituationalAlerts((prev) => prev.filter((a) => a.id !== alertId));
+  };
+
+  const refreshSituationalAlerts = (params?: {
+    assessment?: SituationalAssessment | null;
+    usedFallback?: boolean;
+  }) => {
+    const activeConv = conversations.find((c) => c.id === activeConversationId);
+    const nextAlerts = evaluateSituationalAlerts({
+      alertsEnabled: userMemory.alertsEnabled !== false,
+      assessment: params?.assessment,
+      messages: activeConv?.messages || [],
+      activeMission,
+      recentTelemetry: getTelemetryHistory(),
+      lastResponseUsedFallback: params?.usedFallback,
+    }).filter((a) => !dismissedAlertIds.includes(a.id));
+
+    setSituationalAlerts(nextAlerts);
+  };
+
+  const recordUserInteraction = (params: {
+    topic?: string;
+    featureTab?: NavTab;
+    isCorrection?: boolean;
+    brevity?: ResponseBrevity;
+    unfinishedObjective?: string;
+  }) => {
+    const uid = currentUser?.uid || "local-guest";
+    const updated = recordInteractionSignal({
+      userId: uid,
+      language,
+      brevity: params.brevity,
+      topic: params.topic,
+      featureTab: params.featureTab,
+      isCorrection: params.isCorrection,
+      unfinishedObjective: params.unfinishedObjective,
+      userMemory,
+    });
+    setEngagementProfile(updated);
+  };
+
+  const clearEngagementData = () => {
+    const uid = currentUser?.uid || "local-guest";
+    const clean = clearEngagementProfile(uid, language);
+    setEngagementProfile(clean);
+  };
+
+  const toggleEngagementTracking = (enabled: boolean) => {
+    const uid = currentUser?.uid || "local-guest";
+    updateUserMemory({ engagementTrackingEnabled: enabled });
+    setEngagementProfile((prev) => {
+      const next: EngagementProfile = {
+        ...prev,
+        trackingEnabled: enabled,
+        updatedAt: Date.now(),
+      };
+      saveEngagementProfile(next, uid);
+      return next;
+    });
+  };
+
+  const toggleAlerts = (enabled: boolean) => {
+    updateUserMemory({ alertsEnabled: enabled });
+    if (!enabled) {
+      setSituationalAlerts([]);
     }
   };
 
@@ -1169,30 +1506,177 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? "Ajentiin otoonoomasii dhaabameera (Disarmed)."
         : "Autonomous mission disarmed & halted."
     );
-    setActiveMission((prev) => (prev ? { ...prev, status: "paused" } : prev));
+    const uid = currentUser?.uid || "local-guest";
+    setActiveMission((prev) => {
+      if (!prev) return prev;
+      const interruptedCompletion = buildTaskCompletionReport({
+        taskId: prev.id,
+        durableState: "interrupted",
+        steps: prev.steps,
+      });
+      const checkpoint = {
+        taskId: prev.id,
+        idempotencyKey:
+          prev.idempotencyKey || taskContinuityManager.computeIdempotencyKey(uid, prev.goal, prev.domain),
+        durableState: "interrupted" as const,
+        lastCompletedStepIndex: prev.steps.length > 0 ? prev.steps[prev.steps.length - 1].stepIndex : 0,
+        completedStepIds: prev.steps.filter((s) => s.status === "success").map((s) => s.id),
+        accumulatedSteps: prev.steps,
+        contextSnapshot: prev.goal,
+        errorHistory: prev.checkpoint?.errorHistory || [],
+        updatedAt: Date.now(),
+      };
+      taskContinuityManager.saveCheckpoint(uid, checkpoint);
+      const updated: AutonomousMission = {
+        ...prev,
+        status: "paused",
+        durableState: "interrupted",
+        checkpoint,
+        completionReport: interruptedCompletion,
+      };
+      setAutonomousMissions((list) => [updated, ...list.filter((m) => m.id !== updated.id)]);
+      return updated;
+    });
   };
 
   const executeAutonomousMission = async (params: {
     objective: string;
     domain?: AutonomousDomain;
     autonomyMode?: "full" | "human-in-the-loop";
+    userApprovedConsequential?: boolean;
+    forceNew?: boolean;
+    resumeMissionId?: string;
   }): Promise<AutonomousMission | null> => {
-    const { objective, domain = "knowledge", autonomyMode = "full" } = params;
+    const {
+      objective,
+      domain = "knowledge",
+      autonomyMode = "full",
+      userApprovedConsequential = false,
+      forceNew = false,
+      resumeMissionId,
+    } = params;
+
+    const uid = currentUser?.uid || "local-guest";
+    const idempotencyKey = taskContinuityManager.computeIdempotencyKey(uid, objective, domain);
+
+    if (!forceNew && !userApprovedConsequential && !resumeMissionId) {
+      const dup = taskContinuityManager.findDuplicateByIdempotency(uid, idempotencyKey, 15000);
+      if (dup && dup.status === "running") {
+        setAgentStatusText(
+          language === "om"
+            ? "Hojiin walfakkaataan amma hojiirra jira."
+            : "An identical mission is already executing."
+        );
+        return activeMission;
+      }
+    }
+
     setIsAgentRunning(true);
-    setAgentStatusText(language === "om" ? "Kaayyoo xiinxalaa jira..." : "Decomposing objective...");
+    setAgentStatusText(language === "om" ? "Qophii & kaayyoo xiinxalaa jira..." : "Running preparation gate & decomposing objective...");
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const missionId = `mission_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const missionId =
+      resumeMissionId ||
+      `mission_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+    const availableCapabilities = readinessReport
+      ? readinessReport.components.filter((c) => c.healthy || c.state === "LIMITED").map((c) => c.id)
+      : ["backend", "ai_provider", "tool_registry"];
+
+    const prepReport = prepareMission({
+      taskId: missionId,
+      objective,
+      domain,
+      autonomyMode,
+      systemState: readinessReport?.overallState || "READY",
+      availableCapabilities,
+      hasContext: Boolean(userMemory?.rememberedFacts?.length),
+      userApprovedConsequential,
+    });
+
+    if (!prepReport.canProceed) {
+      const durableState: "waiting_for_approval" | "waiting_for_input" =
+        prepReport.requiresApproval && !userApprovedConsequential
+          ? "waiting_for_approval"
+          : "waiting_for_input";
+      const prepStep: AutonomousStepLog = {
+        id: `step-prep-${Date.now()}`,
+        stepIndex: 1,
+        title: {
+          om: "Qophii & Mirkaneessa Dursa-Raawwii",
+          en: "Pre-Execution Preparation & Readiness Gate",
+        },
+        tool: "system_architect",
+        status: durableState === "waiting_for_approval" ? "awaiting_approval" : "warning",
+        durationMs: 1,
+        thoughtReasoning: prepReport.missingDependencies.join(" "),
+        inputParameters: { category: prepReport.category, domain },
+        outputSummary: prepReport.safestAlternative || prepReport.missingDependencies[0] || "Preparation paused.",
+        timestamp: Date.now(),
+      };
+      const gatedReport = buildTaskCompletionReport({
+        taskId: missionId,
+        durableState,
+        steps: [prepStep],
+        failureReason: prepReport.missingDependencies.join("; "),
+      });
+      const checkpoint = {
+        taskId: missionId,
+        idempotencyKey,
+        durableState,
+        lastCompletedStepIndex: 0,
+        completedStepIds: [],
+        accumulatedSteps: [prepStep],
+        contextSnapshot: objective,
+        errorHistory: [],
+        updatedAt: Date.now(),
+      };
+      taskContinuityManager.saveCheckpoint(uid, checkpoint);
+      const gatedMission: AutonomousMission = {
+        id: missionId,
+        userId: uid,
+        title: objective.slice(0, 45),
+        goal: objective,
+        domain,
+        taskCategory: prepReport.category,
+        autonomyMode,
+        status: durableState === "waiting_for_approval" ? "awaiting_approval" : "paused",
+        durableState,
+        idempotencyKey,
+        executionPhase: durableState === "waiting_for_approval" ? "AWAITING_APPROVAL" : "WAITING_FOR_USER",
+        confidenceScore: 30,
+        steps: [prepStep],
+        preparationReport: prepReport,
+        checkpoint,
+        completionReport: gatedReport,
+        pendingApprovalStep: durableState === "waiting_for_approval" ? prepStep : undefined,
+        createdAt: Date.now(),
+      };
+      setActiveMission(gatedMission);
+      setAutonomousMissions((prev) => [gatedMission, ...prev.filter((m) => m.id !== gatedMission.id)]);
+      if (currentUser?.uid) {
+        saveAutonomousMissionToFirestore(gatedMission, currentUser.uid).catch(() => {});
+      }
+      setIsAgentRunning(false);
+      setAgentStatusText("");
+      abortControllerRef.current = null;
+      return gatedMission;
+    }
+
     const newMission: AutonomousMission = {
       id: missionId,
-      userId: currentUser?.uid || "guest-user",
+      userId: uid,
       title: objective.slice(0, 45),
       goal: objective,
       domain,
+      taskCategory: prepReport.category,
       autonomyMode,
       status: "perceiving",
+      durableState: "running",
+      idempotencyKey,
+      preparationReport: prepReport,
       confidenceScore: 10,
       steps: [
         {
@@ -1206,7 +1690,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           status: "running",
           durationMs: 0,
           thoughtReasoning: "Initializing cognitive perception loop...",
-          inputParameters: { objective, domain },
+          inputParameters: { objective, domain, category: prepReport.category },
           outputSummary: "Decomposing goal into operational pipeline...",
           timestamp: Date.now(),
         },
@@ -1214,28 +1698,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: Date.now(),
     };
 
+    taskContinuityManager.registerIdempotency(uid, idempotencyKey, missionId, "running");
     setActiveMission(newMission);
     setAutonomousMissions((prev) => [newMission, ...prev.filter((m) => m.id !== missionId)]);
 
     try {
       setAgentStatusText(
         language === "om"
-          ? "Ragaa qabatamaa & herrega Monte Carlo hojjetaa jira..."
+          ? "Ragaa qabatamaa & xiinxala otoonoomasii hojjetaa jira..."
           : "Executing real-time streaming agent pipeline..."
       );
 
-      // Attempt high-speed real-time streaming endpoint first
       let completedMission: AutonomousMission | null = null;
-      let streamedAnyEvent = false;
 
       try {
         const memorySnippet = userMemory?.rememberedFacts?.length
           ? `User context directives: ${userMemory.rememberedFacts.slice(0, 3).join("; ")}`
           : undefined;
 
+        const authHeaders = await getAuthHeaders();
         const streamResponse = await fetch("/api/autonomous/stream", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...authHeaders },
           signal: controller.signal,
           body: JSON.stringify({
             missionId,
@@ -1243,8 +1727,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             domain,
             autonomyMode,
             targetLanguage: language,
-            userId: currentUser?.uid || "guest",
+            userId: uid,
             contextDirective: memorySnippet,
+            userApprovedConsequential,
+            forceNew: forceNew || Boolean(resumeMissionId),
           }),
         });
 
@@ -1277,7 +1763,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (dataStr) {
                 try {
                   const payload = JSON.parse(dataStr);
-                  streamedAnyEvent = true;
 
                   if (eventType === "step" && payload.step) {
                     const stepItem = payload.step;
@@ -1293,6 +1778,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                         updatedSteps.push(stepItem);
                       }
                       updatedSteps.sort((a, b) => a.stepIndex - b.stepIndex);
+                      taskContinuityManager.saveCheckpoint(uid, {
+                        taskId: prev.id,
+                        idempotencyKey,
+                        durableState: "running",
+                        lastCompletedStepIndex: stepItem.stepIndex,
+                        completedStepIds: updatedSteps.map((s) => s.id),
+                        accumulatedSteps: updatedSteps,
+                        contextSnapshot: prev.goal,
+                        errorHistory: [],
+                        updatedAt: Date.now(),
+                      });
                       return {
                         ...prev,
                         steps: updatedSteps,
@@ -1305,7 +1801,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                           toolCallsExecuted: updatedSteps.length,
                           replansExecuted: 0,
                           startedAt: prev.createdAt || Date.now(),
-                          elapsedMs: Date.now() - (prev.createdAt || Date.now()),
                         },
                         confidenceScore: Math.min(
                           95,
@@ -1332,15 +1827,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn("[AUTONOMOUS STREAM FALLBACK] Switching to execute endpoint:", streamErr);
       }
 
-      // If streaming didn't complete, run legacy POST fallback
       if (!completedMission && !controller.signal.aborted) {
         const memorySnippet = userMemory?.rememberedFacts?.length
           ? `User context directives: ${userMemory.rememberedFacts.slice(0, 3).join("; ")}`
           : undefined;
 
+        const authHeaders = await getAuthHeaders();
         const response = await fetch("/api/autonomous/execute", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...authHeaders },
           signal: controller.signal,
           body: JSON.stringify({
             missionId,
@@ -1348,8 +1843,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             domain,
             autonomyMode,
             targetLanguage: language,
-            userId: currentUser?.uid || "guest",
+            userId: uid,
             contextDirective: memorySnippet,
+            userApprovedConsequential,
+            forceNew: forceNew || Boolean(resumeMissionId),
           }),
         });
 
@@ -1366,15 +1863,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (completedMission) {
+        if (completedMission.checkpoint) {
+          taskContinuityManager.saveCheckpoint(uid, completedMission.checkpoint);
+        }
         setActiveMission(completedMission);
         setAutonomousMissions((prev) => [
           completedMission!,
           ...prev.filter((m) => m.id !== completedMission!.id),
         ]);
-        saveAutonomousMissionToFirestore(completedMission).catch(() => {});
-        triggerConfetti();
+        if (currentUser?.uid) {
+          saveAutonomousMissionToFirestore(completedMission, currentUser.uid).catch(() => {});
+        }
+        if (completedMission.status === "completed") {
+          triggerConfetti();
+        }
         setIsAgentRunning(false);
         setAgentStatusText("");
+        void refreshOperationalReadiness();
         return completedMission;
       }
 
@@ -1388,41 +1893,97 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? "Ajentiin otoonoomasii dhaabameera (Disarmed)."
             : "Autonomous mission disarmed & halted."
         );
-        setActiveMission((prev) => (prev ? { ...prev, status: "paused" } : prev));
         return null;
       }
 
       console.error("[Autonomous execution error]:", err);
-      const failedMission: AutonomousMission = {
-        ...newMission,
-        status: "failed",
-        steps: [
-          ...newMission.steps,
+      const errSteps: AutonomousStepLog[] = [
+        ...newMission.steps,
+        {
+          id: `step-err-${Date.now()}`,
+          stepIndex: 2,
+          title: { om: "Dogoggora Raawwii", en: "Execution Error" },
+          tool: "system_architect",
+          status: "error",
+          durationMs: 0,
+          thoughtReasoning: err?.message || "Failed to reach agent execution service.",
+          inputParameters: {},
+          outputSummary: "Autonomous loop encountered an error.",
+          timestamp: Date.now(),
+        },
+      ];
+      const failureReport = buildTaskCompletionReport({
+        taskId: missionId,
+        durableState: "failed",
+        steps: errSteps,
+        failureReason: err?.message || "Execution interrupted",
+      });
+      const failedCheckpoint = {
+        taskId: missionId,
+        idempotencyKey,
+        durableState: "failed" as const,
+        lastCompletedStepIndex: 1,
+        completedStepIds: [],
+        accumulatedSteps: errSteps,
+        contextSnapshot: objective,
+        errorHistory: [
           {
-            id: `step-err-${Date.now()}`,
-            stepIndex: 2,
-            title: { om: "Dogoggora Raawwii", en: "Execution Error" },
-            tool: "system_architect",
-            status: "error",
-            durationMs: 0,
-            thoughtReasoning: err?.message || "Failed to reach agent execution service.",
-            inputParameters: {},
-            outputSummary: "Autonomous loop encountered an error.",
+            message: err?.message || "Execution error",
+            recoverable: true,
             timestamp: Date.now(),
           },
         ],
+        updatedAt: Date.now(),
+      };
+      taskContinuityManager.saveCheckpoint(uid, failedCheckpoint);
+      const failedMission: AutonomousMission = {
+        ...newMission,
+        status: "failed",
+        durableState: "failed",
+        steps: errSteps,
+        checkpoint: failedCheckpoint,
+        completionReport: failureReport,
       };
       setActiveMission(failedMission);
       setAutonomousMissions((prev) => [
         failedMission,
         ...prev.filter((m) => m.id !== failedMission.id),
       ]);
+      if (currentUser?.uid) {
+        saveAutonomousMissionToFirestore(failedMission, currentUser.uid).catch(() => {});
+      }
       setIsAgentRunning(false);
       setAgentStatusText("");
+      void refreshOperationalReadiness();
       return null;
     } finally {
       abortControllerRef.current = null;
     }
+  };
+
+  const resumeAutonomousMission = async (missionId: string): Promise<AutonomousMission | null> => {
+    const existing = autonomousMissions.find((m) => m.id === missionId) || activeMission;
+    if (!existing) return null;
+    return executeAutonomousMission({
+      objective: existing.goal,
+      domain: existing.domain,
+      autonomyMode: existing.autonomyMode,
+      forceNew: true,
+      resumeMissionId: existing.id,
+    });
+  };
+
+  const approvePendingMission = async (missionId: string): Promise<AutonomousMission | null> => {
+    const existing = autonomousMissions.find((m) => m.id === missionId) || activeMission;
+    if (!existing) return null;
+    return executeAutonomousMission({
+      objective: existing.goal,
+      domain: existing.domain,
+      autonomyMode: existing.autonomyMode,
+      userApprovedConsequential: true,
+      forceNew: true,
+      resumeMissionId: existing.id,
+    });
   };
 
   const deleteAutonomousMission = async (id: string) => {
@@ -1453,6 +2014,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addMessageToActiveConversation,
         updateMessageInActiveConversation,
         deleteConversation,
+        persistenceNotice,
+        clearPersistenceNotice,
         translationHistory,
         addTranslationToHistory,
         clearTranslationHistory,
@@ -1492,12 +2055,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearAllMemories,
         extractMemoriesFromCurrentConversation,
         generateCurrentEpisodeBrief,
+        engagementProfile,
+        situationalAlerts,
+        dismissAlert,
+        refreshSituationalAlerts,
+        recordUserInteraction,
+        clearEngagementData,
+        toggleEngagementTracking,
+        toggleAlerts,
+        readinessReport,
+        refreshOperationalReadiness,
         autonomousMissions,
         activeMission,
         setActiveMission,
         isAgentRunning,
         agentStatusText,
         executeAutonomousMission,
+        resumeAutonomousMission,
+        approvePendingMission,
         abortAutonomousMission,
         deleteAutonomousMission,
       }}

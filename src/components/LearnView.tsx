@@ -86,7 +86,7 @@ export const LearnView: React.FC = () => {
 
   // Lesson Detail View
   if (activeLesson && activeCourse) {
-    const isCompleted = progress.completedLessonIds.includes(activeLesson.id);
+    const isCompleted = (progress?.completedLessonIds || []).includes(activeLesson.id);
 
     return (
       <div className="space-y-4 pb-24 animate-in fade-in duration-200">
@@ -313,7 +313,7 @@ export const LearnView: React.FC = () => {
       <div className="space-y-3.5">
         {filteredCourses.map((course) => {
           const completedCount = course.lessons.filter((l) =>
-            progress.completedLessonIds.includes(l.id)
+            (progress?.completedLessonIds || []).includes(l.id)
           ).length;
           const totalCount = course.lessons.length;
           const percent = Math.round((completedCount / totalCount) * 100);
@@ -362,7 +362,7 @@ export const LearnView: React.FC = () => {
               {/* Lessons List in Course */}
               <div className="p-2 divide-y divide-slate-800/40 bg-slate-950/40">
                 {course.lessons.map((lesson) => {
-                  const isDone = progress.completedLessonIds.includes(lesson.id);
+                  const isDone = (progress?.completedLessonIds || []).includes(lesson.id);
                   return (
                     <div
                       key={lesson.id}

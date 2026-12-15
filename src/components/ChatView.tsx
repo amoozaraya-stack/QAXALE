@@ -29,17 +29,28 @@ import {
   ShieldCheck,
   RefreshCw,
   BookOpen,
-  Download,
+  Square,
+  AlertTriangle,
+  Info,
+  Clock,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
-import { ChatMode, ChatAttachment, ResponseBrevity, ChatMessage } from "../types";
-import { sendChatMessage, speakText } from "../services/api";
-import { buildContextPackage } from "../services/memoryService";
+import {
+  ChatMode,
+  ChatAttachment,
+  ResponseBrevity,
+  ChatMessage,
+  ResponseRoutingMode,
+} from "../types";
+import { sendChatMessage, sendChatMessageStream, speakText } from "../services/api";
+import { buildLayeredContextPackage } from "../services/intelligenceEngine";
+import { safeCopyToClipboard } from "../utils/safeBrowser";
 import { MemoryInspectorModal } from "./MemoryInspectorModal";
 
 export const ChatView: React.FC = () => {
   const {
     language,
+    setActiveTab,
     conversations,
     activeConversationId,
     setActiveConversationId,
@@ -54,6 +65,10 @@ export const ChatView: React.FC = () => {
     episodicMemories,
     extractMemoriesFromCurrentConversation,
     generateCurrentEpisodeBrief,
+    situationalAlerts,
+    dismissAlert,
+    refreshSituationalAlerts,
+    recordUserInteraction,
     currentUser,
     setShowAuthModal,
   } = useApp();
@@ -62,8 +77,11 @@ export const ChatView: React.FC = () => {
   const [selectedMode, setSelectedMode] = useState<ChatMode>("agency-loop");
   const [brevity, setBrevity] = useState<ResponseBrevity>("concise");
   const [isLoading, setIsLoading] = useState(false);
+  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
+  const [liveRoutingMode, setLiveRoutingMode] = useState<ResponseRoutingMode | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [showMemoryModal, setShowMemoryModal] = useState(false);
   const [showBriefExpanded, setShowBriefExpanded] = useState(false);
@@ -75,9 +93,19 @@ export const ChatView: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const isSubmittingRef = useRef(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   const activeConv =
-    conversations.find((c) => c.id === activeConversationId) || conversations[0];
+    conversations.find((c) => c.id === activeConversationId) ||
+    conversations[0] || {
+      id: "conv-default",
+      title: "Waliin-haasaa Qaxale",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      language,
+      messages: [],
+    };
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -169,48 +197,112 @@ export const ChatView: React.FC = () => {
 
   const handleFileUpload = (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    setAttachmentError(null);
 
-    Array.from(files).forEach((file) => {
+    const MAX_ATTACHMENTS = 4;
+    const MAX_FILE_BYTES = 5 * 1024 * 1024;
+    const remainingSlots = Math.max(0, MAX_ATTACHMENTS - attachments.length);
+    if (remainingSlots <= 0) {
+      setAttachmentError(
+        language === "om"
+          ? `Ergaa tokko keessatti faayiloota ${MAX_ATTACHMENTS} ol qabsiisuun hin danda'amu.`
+          : `Maximum ${MAX_ATTACHMENTS} attachments allowed per message.`
+      );
+      return;
+    }
+
+    const incoming = Array.from(files);
+    if (incoming.length > remainingSlots) {
+      setAttachmentError(
+        language === "om"
+          ? `Faayiloota ${remainingSlots} qofatu dabalame (daangaan ${MAX_ATTACHMENTS}).`
+          : `Only ${remainingSlots} file(s) added (max ${MAX_ATTACHMENTS} attachments per message).`
+      );
+    }
+
+    incoming.slice(0, remainingSlots).forEach((file) => {
+      if (file.size > MAX_FILE_BYTES) {
+        setAttachmentError(
+          language === "om"
+            ? `Faayilli "${file.name}" garmalee guddaadha (daangaan 5 MB).`
+            : `"${file.name}" exceeds the 5 MB attachment limit.`
+        );
+        return;
+      }
+
       const isImage = file.type.startsWith("image/");
-      const isText = file.type.startsWith("text/") || file.name.endsWith(".json") || file.name.endsWith(".ts") || file.name.endsWith(".py") || file.name.endsWith(".js") || file.name.endsWith(".txt") || file.name.endsWith(".md");
+      const isText =
+        file.type.startsWith("text/") ||
+        /\.(json|ts|tsx|js|jsx|py|txt|md|csv|log|yaml|yml|xml|html|css)$/i.test(file.name);
 
       const reader = new FileReader();
+      reader.onerror = () => {
+        setAttachmentError(
+          language === "om"
+            ? `Faayila "${file.name}" dubbisuun hin danda'amne.`
+            : `Could not read "${file.name}". Please try another file.`
+        );
+      };
 
       if (isImage) {
         reader.onload = (e) => {
-          setAttachments((prev) => [
-            ...prev,
-            {
-              name: file.name,
-              type: "image",
-              size: file.size,
-              dataUrl: e.target?.result as string,
-            },
-          ]);
+          const dataUrl = typeof e.target?.result === "string" ? e.target.result : "";
+          if (!dataUrl) return;
+          setAttachments((prev) =>
+            prev.length >= MAX_ATTACHMENTS
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    name: file.name,
+                    type: "image",
+                    size: file.size,
+                    dataUrl,
+                  },
+                ]
+          );
         };
         reader.readAsDataURL(file);
       } else if (isText) {
         reader.onload = (e) => {
-          setAttachments((prev) => [
-            ...prev,
-            {
-              name: file.name,
-              type: "text",
-              size: file.size,
-              textSnippet: (e.target?.result as string).slice(0, 1000),
-            },
-          ]);
+          const raw = typeof e.target?.result === "string" ? e.target.result : "";
+          const snippet =
+            raw.length > 4000
+              ? `${raw.slice(0, 4000)}\n...[truncated ${raw.length - 4000} chars]`
+              : raw;
+          setAttachments((prev) =>
+            prev.length >= MAX_ATTACHMENTS
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    name: file.name,
+                    type: "text",
+                    size: file.size,
+                    textSnippet: snippet,
+                  },
+                ]
+          );
         };
         reader.readAsText(file);
       } else {
-        setAttachments((prev) => [
-          ...prev,
-          {
-            name: file.name,
-            type: "file",
-            size: file.size,
-          },
-        ]);
+        setAttachments((prev) =>
+          prev.length >= MAX_ATTACHMENTS
+            ? prev
+            : [
+                ...prev,
+                {
+                  name: file.name,
+                  type: "file",
+                  size: file.size,
+                },
+              ]
+        );
+        setAttachmentError(
+          language === "om"
+            ? `"${file.name}" odeeffannoo bu'uuraa qofa qabsiifame. Qabiyyee xiinxaluuf barruu (.txt/.md/.json) fayyadamaa.`
+            : `"${file.name}" attached with metadata only. For deep text parsing, paste text or attach .txt/.md/.json.`
+        );
       }
     });
   };
@@ -225,56 +317,104 @@ export const ChatView: React.FC = () => {
     setShowHistoryDrawer(false);
   };
 
+  const handleStopStreaming = () => {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+  };
+
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if ((!inputMessage.trim() && attachments.length === 0) || isLoading) return;
+    if ((!inputMessage.trim() && attachments.length === 0) || isLoading || isSubmittingRef.current) return;
 
+    isSubmittingRef.current = true;
     const userText = inputMessage.trim();
     const currentAttachments = [...attachments];
+    const userId = currentUser?.uid || "local-guest";
+    const targetConvId =
+      activeConversationId ||
+      conversations[0]?.id ||
+      createConversation(userText.slice(0, 28) || (language === "om" ? "Haasaa Haaraa" : "New Chat"));
+
+    const historyBeforeSend = (activeConv?.messages || []).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
 
     setInputMessage("");
     setAttachments([]);
+    setAttachmentError(null);
     setIsLoading(true);
 
-    addMessageToActiveConversation({
-      role: "user",
-      content: userText || (language === "om" ? "[Faayilii Qabsiifame]" : "[Uploaded File]"),
-      mode: selectedMode,
-      attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
-    });
+    addMessageToActiveConversation(
+      {
+        role: "user",
+        content: userText || (language === "om" ? "[Faayilii Qabsiifame]" : "[Uploaded File]"),
+        mode: selectedMode,
+        attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
+      },
+      targetConvId
+    );
 
-    try {
-      // Build user message with file context if attached
-      let combinedPrompt = userText;
-      if (currentAttachments.length > 0) {
-        const fileDescriptions = currentAttachments.map((f) => {
+    // Prepare prompt with file context if attached
+    let combinedPrompt = userText;
+    if (currentAttachments.length > 0) {
+      const fileDescriptions = currentAttachments
+        .map((f) => {
           if (f.textSnippet) {
             return `[File Attached: ${f.name}]\n\`\`\`\n${f.textSnippet}\n\`\`\``;
           }
           return `[Attached File: ${f.name} (${f.type}, ${Math.round(f.size / 1024)} KB)]`;
-        }).join("\n\n");
-        combinedPrompt = `${fileDescriptions}\n\n${userText || (language === "om" ? "Maaloo faayila kana qoradhuutii naaf ibsi." : "Please analyze and explain this attached file.")}`;
-      }
+        })
+        .join("\n\n");
+      combinedPrompt = `${fileDescriptions}\n\n${
+        userText ||
+        (language === "om"
+          ? "Maaloo faayila kana qoradhuutii naaf ibsi."
+          : "Please analyze and explain this attached file.")
+      }`;
+    }
 
-      const historyToSend = (activeConv?.messages || []).map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
+    const historyToSend = [...historyBeforeSend, { role: "user" as const, content: combinedPrompt }];
 
-      historyToSend.push({
-        role: "user",
-        content: combinedPrompt,
-      });
+    // Build Layered Situational Context Package (Immediate + Conversational + Long-Term + External + Task)
+    const contextPackage = buildLayeredContextPackage({
+      userMessage: combinedPrompt,
+      history: historyBeforeSend,
+      language,
+      chatMode: selectedMode,
+      brevity,
+      attachments: currentAttachments,
+      userId,
+      userMemory,
+      semanticMemories,
+      episodicMemories,
+      conversationSummary: activeConv?.summary,
+    });
 
-      // Build Context Intelligence Package (Working + Semantic + Episodic)
-      const contextPackage = buildContextPackage(
-        combinedPrompt,
-        semanticMemories,
-        episodicMemories,
-        userMemory
-      );
+    const initialRoute = contextPackage.situationalAssessment?.recommendedMode || "contextual";
+    setLiveRoutingMode(initialRoute);
 
-      const response = await sendChatMessage(
+    // Create streaming placeholder message cleanly (no cloud write until complete)
+    const assistantMsgId = addMessageToActiveConversation(
+      {
+        role: "assistant",
+        content: "",
+        mode: selectedMode,
+        routingMode: initialRoute,
+        situationalIntent: contextPackage.situationalAssessment?.intent,
+        conceptualLinks: contextPackage.conceptualAnalysis?.relatedConcepts?.slice(0, 3),
+      },
+      targetConvId
+    );
+    setStreamingMsgId(assistantMsgId);
+
+    const abortController = new AbortController();
+    streamAbortRef.current = abortController;
+
+    try {
+      const response = await sendChatMessageStream(
         historyToSend,
         language,
         selectedMode,
@@ -282,33 +422,88 @@ export const ChatView: React.FC = () => {
         true,
         userMemory,
         activeConv?.summary,
-        contextPackage
+        contextPackage,
+        userId,
+        {
+          onRouting: (meta) => {
+            setLiveRoutingMode(meta.routingMode);
+            updateMessageInActiveConversation(
+              assistantMsgId,
+              {
+                routingMode: meta.routingMode,
+                modelUsed: meta.modelCandidate,
+                situationalIntent: meta.situationalAssessment?.intent,
+                conceptualLinks: meta.conceptualAnalysis?.relatedConcepts?.slice(0, 3),
+              },
+              false,
+              targetConvId
+            );
+          },
+          onChunk: (_delta, accumulated) => {
+            updateMessageInActiveConversation(
+              assistantMsgId,
+              { content: accumulated },
+              false,
+              targetConvId
+            );
+          },
+        },
+        abortController.signal
       );
 
-      addMessageToActiveConversation({
-        role: "assistant",
-        content: response.reply,
-        mode: selectedMode,
-        isFallback: response.fallback,
+      // Persist final response once after streaming finishes or stops
+      updateMessageInActiveConversation(
+        assistantMsgId,
+        {
+          content: response.reply,
+          isFallback: response.fallback,
+          routingMode: response.routingMode || initialRoute,
+          modelUsed: response.modelUsed,
+          ttftMs: response.ttftMs,
+          totalLatencyMs: response.totalLatencyMs,
+          situationalIntent:
+            response.situationalAssessment?.intent ||
+            contextPackage.situationalAssessment?.intent,
+          conceptualLinks:
+            response.conceptualAnalysis?.relatedConcepts?.slice(0, 3) ||
+            contextPackage.conceptualAnalysis?.relatedConcepts?.slice(0, 3),
+        },
+        true,
+        targetConvId
+      );
+
+      // Record privacy-conscious interaction signal & refresh evidence-based alerts
+      const isCorrection = /(actually|not what i meant|that's wrong|correction|sirrii miti|lakki akkas miti)/i.test(
+        userText
+      );
+      recordUserInteraction({
+        topic:
+          response.conceptualAnalysis?.centralConcept ||
+          contextPackage.conceptualAnalysis?.centralConcept,
+        featureTab: "chat",
+        brevity,
+        isCorrection,
+      });
+      refreshSituationalAlerts({
+        assessment: response.situationalAssessment || contextPackage.situationalAssessment,
+        usedFallback: Boolean(response.fallback),
       });
 
-      // Background Memory Intelligence Pipeline:
-      // 1. Auto-extract semantic facts if dialogue has progressed (>= 3 messages)
+      // Background Memory Intelligence Pipeline
       const totalMessagesNow = (activeConv?.messages.length || 0) + 2;
-      if (totalMessagesNow >= 4 && totalMessagesNow % 2 === 0) {
+      if (totalMessagesNow >= 4 && totalMessagesNow % 2 === 0 && !response.aborted) {
         setTimeout(() => {
           extractMemoriesFromCurrentConversation().catch(() => {});
         }, 1200);
       }
 
-      // 2. Auto-summarize & generate Episodic Memory if session gets long (>= 8 messages)
-      if (activeConv && activeConv.messages.length >= 8 && !activeConv.summary) {
+      if (activeConv && activeConv.messages.length >= 8 && !activeConv.summary && !response.aborted) {
         generateCurrentEpisodeBrief().catch(() => {
           summarizeActiveConversation().catch(() => {});
         });
       }
 
-      if (response.reply.length > 100 && Math.random() > 0.6) {
+      if (!response.aborted && response.reply.length > 100 && Math.random() > 0.65) {
         triggerConfetti();
       }
     } catch (err) {
@@ -317,85 +512,204 @@ export const ChatView: React.FC = () => {
       const fallbackContent = isOm
         ? `### 🔍 QAXALE: Ibsa Bu'uuraa & Qorannoo
 - **Yaada Bu'uuraa:** Dhimma kana irratti ragaa qabatamaa fi seera bu'uuraa qorachuun murteessaadha.
-- **Wanta Hin Taane:** Tilmaama qofa irratti hundaa'uun balaa kasaaraa fida; daangaa qabeenyaa eeggadhu.
-- **Ibsa Bal'aa:** 'Ibsa Taasisi' ykn 'Bal'inaan Ibsi' tuquun dhimma kana caalaatti gadi fageenyaan qoradhu.`
+- **Adda Baasuu:** Odeeffannoo mirkanaa'e tilmaama irraa adda baasii ilaali.
+- **Ibsa Bal'aa:** 'Ibsa Taasisi' ykn 'Caasaa Ibsi' tuquun dhimma kana caalaatti gadi fageenyaan qoradhu.`
         : `### 🔍 QAXALE: Core Clarification & Analysis
-- **Foundational Concept:** Evaluate verified facts, isolate primary variables, and maintain bounded risk.
-- **Misconception:** Predictions are never guarantees; stochastic variance is always present.
+- **Foundational Concept:** Evaluate verified facts, isolate primary variables, and reason from first principles.
+- **Distinction:** Clearly separate verified evidence from assumptions or unverified estimates.
 - **Continuous Clarification:** Click 'Clarify & Demystify' or 'Detailed Description' below to continue breaking this down.`;
 
-      addMessageToActiveConversation({
-        role: "assistant",
-        content: fallbackContent,
-        mode: selectedMode,
-        isFallback: true,
+      updateMessageInActiveConversation(
+        assistantMsgId,
+        {
+          content: fallbackContent,
+          isFallback: true,
+        },
+        true,
+        targetConvId
+      );
+      refreshSituationalAlerts({
+        assessment: contextPackage.situationalAssessment,
+        usedFallback: true,
       });
     } finally {
+      streamAbortRef.current = null;
+      setStreamingMsgId(null);
+      setLiveRoutingMode(null);
       setIsLoading(false);
+      isSubmittingRef.current = false;
     }
   };
 
   const handleCopyText = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2000);
+    void safeCopyToClipboard(text).then((ok) => {
+      if (ok) {
+        setCopiedId(id);
+        setTimeout(() => setCopiedId(null), 2000);
+      }
+    });
   };
 
   const handleDirectFollowUp = async (promptText: string, modeOverride: ChatMode) => {
+    if (isLoading || isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     setSelectedMode(modeOverride);
-    addMessageToActiveConversation({
-      role: "user",
-      content: promptText,
-      mode: modeOverride,
-    });
+    const userId = currentUser?.uid || "local-guest";
+    const targetConvId =
+      activeConversationId ||
+      conversations[0]?.id ||
+      createConversation(promptText.slice(0, 28) || (language === "om" ? "Haasaa Haaraa" : "New Chat"));
+
+    const historyBeforeSend = (activeConv?.messages || []).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+    addMessageToActiveConversation(
+      {
+        role: "user",
+        content: promptText,
+        mode: modeOverride,
+      },
+      targetConvId
+    );
     setIsLoading(true);
 
-    try {
-      const historyToSend = (activeConv?.messages || []).map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
-      historyToSend.push({ role: "user", content: promptText });
+    const historyToSend = [...historyBeforeSend, { role: "user" as const, content: promptText }];
 
-      const response = await sendChatMessage(
+    const contextPackage = buildLayeredContextPackage({
+      userMessage: promptText,
+      history: historyBeforeSend,
+      language,
+      chatMode: modeOverride,
+      brevity,
+      userId,
+      userMemory,
+      semanticMemories,
+      episodicMemories,
+      conversationSummary: activeConv?.summary,
+    });
+
+    const initialRoute = contextPackage.situationalAssessment?.recommendedMode || "contextual";
+    setLiveRoutingMode(initialRoute);
+
+    const assistantMsgId = addMessageToActiveConversation(
+      {
+        role: "assistant",
+        content: "",
+        mode: modeOverride,
+        routingMode: initialRoute,
+        situationalIntent: contextPackage.situationalAssessment?.intent,
+        conceptualLinks: contextPackage.conceptualAnalysis?.relatedConcepts?.slice(0, 3),
+      },
+      targetConvId
+    );
+    setStreamingMsgId(assistantMsgId);
+
+    const abortController = new AbortController();
+    streamAbortRef.current = abortController;
+
+    try {
+      const response = await sendChatMessageStream(
         historyToSend,
         language,
         modeOverride,
         brevity,
         true,
         userMemory,
-        activeConv?.summary
+        activeConv?.summary,
+        contextPackage,
+        userId,
+        {
+          onRouting: (meta) => {
+            setLiveRoutingMode(meta.routingMode);
+            updateMessageInActiveConversation(
+              assistantMsgId,
+              {
+                routingMode: meta.routingMode,
+                modelUsed: meta.modelCandidate,
+                situationalIntent: meta.situationalAssessment?.intent,
+                conceptualLinks: meta.conceptualAnalysis?.relatedConcepts?.slice(0, 3),
+              },
+              false,
+              targetConvId
+            );
+          },
+          onChunk: (_delta, accumulated) => {
+            updateMessageInActiveConversation(
+              assistantMsgId,
+              { content: accumulated },
+              false,
+              targetConvId
+            );
+          },
+        },
+        abortController.signal
       );
 
-      addMessageToActiveConversation({
-        role: "assistant",
-        content: response.reply,
-        mode: modeOverride,
-        isFallback: response.fallback,
+      updateMessageInActiveConversation(
+        assistantMsgId,
+        {
+          content: response.reply,
+          isFallback: response.fallback,
+          routingMode: response.routingMode || initialRoute,
+          modelUsed: response.modelUsed,
+          ttftMs: response.ttftMs,
+          totalLatencyMs: response.totalLatencyMs,
+          situationalIntent:
+            response.situationalAssessment?.intent ||
+            contextPackage.situationalAssessment?.intent,
+          conceptualLinks:
+            response.conceptualAnalysis?.relatedConcepts?.slice(0, 3) ||
+            contextPackage.conceptualAnalysis?.relatedConcepts?.slice(0, 3),
+        },
+        true,
+        targetConvId
+      );
+
+      recordUserInteraction({
+        topic:
+          response.conceptualAnalysis?.centralConcept ||
+          contextPackage.conceptualAnalysis?.centralConcept,
+        featureTab: "chat",
+        brevity,
+      });
+      refreshSituationalAlerts({
+        assessment: response.situationalAssessment || contextPackage.situationalAssessment,
+        usedFallback: Boolean(response.fallback),
       });
     } catch (err) {
       console.error("Follow-up error, generating resilient continuation:", err);
       const isOm = language === "om";
       const fallbackContent = isOm
-        ? `### 🔍 QAXALE: Ibsa Dabalataa & Caasaa (Resilient Mode)
-**1. Maal Inni:** Dhimmi kun seera amansiisaa fi saayintifikii irratti kan hundaa'eedha.
+        ? `### 🔍 QAXALE: Ibsa Dabalataa & Caasaa
+**1. Maal Inni:** Dhimmi kun yaada bu'uuraa fi ragaa qabatamaa irratti kan hundaa'eedha.
 **2. Wanta Hin Taane:** Dogoggora ilaalchaa fi odeeffannoo mirkana hin qabne irraa of eeggadhu.
-**3. Qajeelfama:** Yeroo hunda qabeenya kee keessaa 1-2.5% caalaa balaaf hin saaxilin.
-- Deebii dabalataaf 'Ibsa Taasisi' tuquun itti fufi.`
-        : `### 🔍 QAXALE: Continuous Clarification (Resilient Mode)
+**3. Tarkaanfii Itti Aanu:** Caasaa fi fakkeenya dabalataaf 'Ibsa Taasisi' tuquun itti fufi.`
+        : `### 🔍 QAXALE: Continuous Clarification
 **1. Core Mechanism:** Grounded in first-principles analysis and empirical validation.
-**2. Demystification:** Delineate verified facts from assumption or gambler's fallacy.
-**3. Operational Rule:** Strictly cap single-event exposure to under 2.5%.
-- Click 'Clarify Further' to continue expanding consecutively.`;
+**2. Demystification:** Separate verified facts from untested assumptions or common misconceptions.
+**3. Next Step:** Click 'Clarify Further' or 'Real Example' to explore practical applications.`;
 
-      addMessageToActiveConversation({
-        role: "assistant",
-        content: fallbackContent,
-        mode: modeOverride,
-        isFallback: true,
+      updateMessageInActiveConversation(
+        assistantMsgId,
+        {
+          content: fallbackContent,
+          isFallback: true,
+        },
+        true,
+        targetConvId
+      );
+      refreshSituationalAlerts({
+        assessment: contextPackage.situationalAssessment,
+        usedFallback: true,
       });
     } finally {
+      streamAbortRef.current = null;
+      setStreamingMsgId(null);
+      setLiveRoutingMode(null);
       setIsLoading(false);
+      isSubmittingRef.current = false;
     }
   };
 
@@ -408,9 +722,10 @@ export const ChatView: React.FC = () => {
     targetMessage: ChatMessage,
     type: "describe" | "example" | "clarify"
   ) => {
+    const targetConvId = activeConversationId || activeConv?.id;
     // 1. If currently active, clicking again collapses the panel
     if (targetMessage.activeExpansion === type) {
-      updateMessageInActiveConversation(targetMessage.id, { activeExpansion: null });
+      updateMessageInActiveConversation(targetMessage.id, { activeExpansion: null }, true, targetConvId);
       return;
     }
 
@@ -420,7 +735,7 @@ export const ChatView: React.FC = () => {
       (type === "example" && targetMessage.example) ||
       (type === "clarify" && targetMessage.clarification)
     ) {
-      updateMessageInActiveConversation(targetMessage.id, { activeExpansion: type });
+      updateMessageInActiveConversation(targetMessage.id, { activeExpansion: type }, true, targetConvId);
       return;
     }
 
@@ -459,10 +774,15 @@ export const ChatView: React.FC = () => {
       );
 
       const generatedText = res.reply.trim();
-      updateMessageInActiveConversation(targetMessage.id, {
-        [type === "describe" ? "description" : type === "example" ? "example" : "clarification"]: generatedText,
-        activeExpansion: type,
-      });
+      updateMessageInActiveConversation(
+        targetMessage.id,
+        {
+          [type === "describe" ? "description" : type === "example" ? "example" : "clarification"]: generatedText,
+          activeExpansion: type,
+        },
+        true,
+        targetConvId
+      );
     } catch (err) {
       console.warn("Using resilient in-place connected expansion:", err);
       let resilientText = "";
@@ -500,10 +820,15 @@ export const ChatView: React.FC = () => {
 - **Key Boundary:** Always evaluate operational constraints and protect fundamental capital.`;
       }
 
-      updateMessageInActiveConversation(targetMessage.id, {
-        [type === "describe" ? "description" : type === "example" ? "example" : "clarification"]: resilientText,
-        activeExpansion: type,
-      });
+      updateMessageInActiveConversation(
+        targetMessage.id,
+        {
+          [type === "describe" ? "description" : type === "example" ? "example" : "clarification"]: resilientText,
+          activeExpansion: type,
+        },
+        true,
+        targetConvId
+      );
     } finally {
       setExpandingState(null);
     }
@@ -628,18 +953,8 @@ export const ChatView: React.FC = () => {
           )}
         </div>
 
-        {/* Download App ZIP & + New Chat Controls */}
+        {/* + New Chat Control */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <a
-            href="/api/download-zip"
-            download="qaxale-v3-source.zip"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-amber-500/50 text-slate-300 hover:text-amber-400 font-semibold text-xs shadow-sm transition-all active:scale-95"
-            title={language === "om" ? "Koodii Appii Baafadhu (.zip)" : "Download Full App Source (.zip)"}
-          >
-            <Download className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden sm:inline">ZIP</span>
-          </a>
-
           <button
             id="new-chat-btn"
             onClick={handleStartNewChat}
@@ -685,8 +1000,8 @@ export const ChatView: React.FC = () => {
           <span className="text-[10px] bg-amber-500/10 text-amber-300 px-1.5 py-0.2 rounded border border-amber-500/20 font-mono capitalize">
             {userMemory.knowledgeLevel}
           </span>
-          <span className="text-[10px] bg-emerald-500/10 text-emerald-300 px-1.5 py-0.2 rounded border border-emerald-500/20 font-mono hidden sm:inline">
-            {userMemory.bankrollLimitPct}% Cap
+          <span className="text-[10px] bg-indigo-500/10 text-indigo-300 px-1.5 py-0.2 rounded border border-indigo-500/20 font-mono hidden sm:inline capitalize">
+            {userMemory.preferredTone.replace("-", " ")}
           </span>
           <span className="text-[10px] text-slate-400 font-mono hidden md:inline">
             ({userMemory.rememberedFacts.length} {language === "om" ? "ragaa" : "facts"})
@@ -789,8 +1104,8 @@ export const ChatView: React.FC = () => {
         <div className="flex items-center gap-1 bg-slate-900/90 p-0.5 rounded-lg border border-slate-800">
           {[
             { id: "concise" as ResponseBrevity, label: { om: "Gabaabaa (Concise)", en: "Concise (Direct)" } },
-            { id: "standard" as ResponseBrevity, label: { om: "Giddu-galeessa", en: "Standard" } },
-            { id: "detailed" as ResponseBrevity, label: { om: "Bal'aa", en: "Detailed" } },
+            { id: "balanced" as ResponseBrevity, label: { om: "Giddu-galeessa", en: "Balanced" } },
+            { id: "in-depth" as ResponseBrevity, label: { om: "Bal'aa", en: "In-Depth" } },
           ].map((b) => (
             <button
               key={b.id}
@@ -807,6 +1122,60 @@ export const ChatView: React.FC = () => {
           ))}
         </div>
       </div>
+
+      {/* Evidence-Based Situational Alerts */}
+      {situationalAlerts.length > 0 && (
+        <div className="space-y-1.5 shrink-0">
+          {situationalAlerts.slice(0, 2).map((alert) => {
+            const isWarning = alert.severity === "warning" || alert.severity === "critical";
+            return (
+              <div
+                key={alert.id}
+                className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-2 animate-in fade-in ${
+                  alert.severity === "critical"
+                    ? "bg-rose-500/10 border-rose-500/30 text-rose-200"
+                    : isWarning
+                    ? "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                    : "bg-sky-500/10 border-sky-500/30 text-sky-200"
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  {isWarning ? (
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                  ) : (
+                    <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-sky-400" />
+                  )}
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-[11px]">{alert.title[language]}</span>
+                      <span className="text-[9px] font-mono opacity-75">• {alert.source}</span>
+                    </div>
+                    <p className="text-[11px] opacity-90">{alert.message[language]}</p>
+                    <p className="text-[10px] opacity-75">{alert.whyItMatters[language]}</p>
+                    {alert.actionTab && alert.actionTab !== "chat" && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab(alert.actionTab!)}
+                        className="mt-1 text-[10px] font-bold underline hover:opacity-80"
+                      >
+                        {language === "om" ? "Gara tajaajilaa deemi" : "Open related tool"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => dismissAlert(alert.id)}
+                  className="p-1 rounded hover:bg-white/10 shrink-0"
+                  title={language === "om" ? "Cufi" : "Dismiss"}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Messages Feed */}
       <div className="flex-1 overflow-y-auto space-y-3 pr-1 no-scrollbar">
@@ -877,7 +1246,30 @@ export const ChatView: React.FC = () => {
                   </div>
                 )}
 
-                <div className="whitespace-pre-wrap">{msg.content}</div>
+                <div className="whitespace-pre-wrap">
+                  {msg.content || (isAssistant && streamingMsgId === msg.id ? (
+                    <span className="inline-flex items-center gap-1.5 text-amber-300/90 text-[11px]">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                      {language === "om"
+                        ? `Deebii qindeessaa jira (${liveRoutingMode || msg.routingMode || "contextual"})...`
+                        : `Streaming ${liveRoutingMode || msg.routingMode || "contextual"} response...`}
+                    </span>
+                  ) : "")}
+                </div>
+
+                {/* Conceptual Links (subtle relational context) */}
+                {isAssistant && msg.conceptualLinks && msg.conceptualLinks.length > 0 && msg.content.length > 40 && (
+                  <div className="flex flex-wrap items-center gap-1 pt-1">
+                    {msg.conceptualLinks.slice(0, 3).map((link, idx) => (
+                      <span
+                        key={idx}
+                        className="text-[9px] px-1.5 py-0.5 rounded bg-slate-950/80 border border-slate-800 text-slate-400"
+                      >
+                        {link}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 {/* Clarification & Description Action Chips */}
                 {isAssistant && msg.content.length > 25 && (
@@ -1069,9 +1461,22 @@ export const ChatView: React.FC = () => {
                 )}
 
                 {isAssistant && (
-                  <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-500">
-                    <span className="font-mono uppercase tracking-wider">QAXALE V3</span>
-                    <div className="flex items-center gap-2">
+                  <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-mono uppercase tracking-wider">QAXALE V3</span>
+                      {msg.routingMode && (
+                        <span className="px-1.5 py-0.2 rounded bg-slate-950 border border-slate-800 text-amber-300/90 font-mono text-[9px] uppercase">
+                          {msg.routingMode === "tool_assisted" ? "Tool" : msg.routingMode}
+                        </span>
+                      )}
+                      {typeof msg.ttftMs === "number" && (
+                        <span className="font-mono text-[9px] text-slate-400 flex items-center gap-0.5">
+                          <Clock className="w-2.5 h-2.5" />
+                          {msg.ttftMs}ms
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         onClick={() => speakText(msg.content, language)}
                         className="hover:text-amber-400 flex items-center gap-1 transition-colors"
@@ -1110,7 +1515,7 @@ export const ChatView: React.FC = () => {
           );
         })}
 
-        {isLoading && (
+        {isLoading && !streamingMsgId && (
           <div className="flex gap-2.5 justify-start">
             <div className="w-7 h-7 rounded-xl bg-amber-500/20 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
               <Bot className="w-4 h-4" />
@@ -1128,6 +1533,23 @@ export const ChatView: React.FC = () => {
 
         <div ref={messagesEndRef} />
       </div>
+
+      {/* Attachment Validation / Upload Notice */}
+      {attachmentError && (
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[11px] shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="truncate">{attachmentError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAttachmentError(null)}
+            className="text-amber-300 hover:text-white shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Attachment Staging Area */}
       {attachments.length > 0 && (
@@ -1161,7 +1583,10 @@ export const ChatView: React.FC = () => {
         type="file"
         multiple
         className="hidden"
-        onChange={(e) => handleFileUpload(e.target.files)}
+        onChange={(e) => {
+          handleFileUpload(e.target.files);
+          e.target.value = "";
+        }}
       />
 
       {/* Non-intrusive Quick Clarification & Continuation Shortcuts */}
@@ -1246,14 +1671,27 @@ export const ChatView: React.FC = () => {
           </span>
         </button>
 
-        <button
-          id="chat-send-btn"
-          type="submit"
-          disabled={isLoading || (!inputMessage.trim() && attachments.length === 0)}
-          className="px-3.5 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold rounded-xl flex items-center justify-center transition-all shadow-md active:scale-95 shrink-0"
-        >
-          <Send className="w-4 h-4" />
-        </button>
+        {isLoading ? (
+          <button
+            id="chat-stop-btn"
+            type="button"
+            onClick={handleStopStreaming}
+            className="px-3.5 py-2.5 bg-rose-500 hover:bg-rose-400 text-white font-bold rounded-xl flex items-center gap-1.5 transition-all shadow-md active:scale-95 shrink-0 text-xs"
+            title={language === "om" ? "Deebii dhaabi" : "Stop streaming response"}
+          >
+            <Square className="w-3.5 h-3.5 fill-current" />
+            <span className="hidden sm:inline">{language === "om" ? "Dhaabi" : "Stop"}</span>
+          </button>
+        ) : (
+          <button
+            id="chat-send-btn"
+            type="submit"
+            disabled={!inputMessage.trim() && attachments.length === 0}
+            className="px-3.5 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold rounded-xl flex items-center justify-center transition-all shadow-md active:scale-95 shrink-0"
+          >
+            <Send className="w-4 h-4" />
+          </button>
+        )}
       </form>
 
       {/* Memory & Profile Inspector Modal */}

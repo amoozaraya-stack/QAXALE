@@ -7,13 +7,21 @@ import {
   deleteDoc,
   query,
   where,
-  orderBy,
   limit,
   serverTimestamp,
   getDocFromServer,
 } from "firebase/firestore";
 import { db, auth } from "./firebase";
 import { Conversation, UserProgress, AutonomousMission, UserMemoryProfile } from "../types";
+
+import {
+  performanceMonitor,
+  sanitizeTelemetryText,
+} from "./performanceMonitor";
+import {
+  sanitizeConversationForFirestore,
+  stripUndefinedValues,
+} from "../utils/safeBrowser";
 
 export enum OperationType {
   CREATE = "create",
@@ -30,49 +38,70 @@ export interface FirestoreErrorInfo {
   path: string | null;
   authInfo: {
     userId?: string | null;
-    email?: string | null;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
     tenantId?: string | null;
     providerInfo?: {
       providerId?: string | null;
-      email?: string | null;
     }[];
   };
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const sanitizedError = sanitizeTelemetryText(
+    error instanceof Error ? error.message : String(error),
+    200
+  );
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: sanitizedError,
     authInfo: {
       userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
       providerInfo: auth.currentUser?.providerData?.map((provider) => ({
         providerId: provider.providerId,
-        email: provider.email,
       })) || [],
     },
     operationType,
     path,
   };
+  performanceMonitor.recordError({
+    category: "db",
+    endpoint: path || `firestore:${operationType}`,
+    code: operationType.toUpperCase(),
+    message: sanitizedError,
+  });
   console.error("Firestore Error: ", JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 
 // Initial connection test as mandated by Firebase skill
 async function testConnection() {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", () => {
+        void testConnection();
+      }, { once: true });
+    }
+    return;
+  }
+
   try {
     await getDocFromServer(doc(db, "test", "connection"));
   } catch (error) {
-    if (error instanceof Error && error.message.includes("the client is offline")) {
-      console.warn("[QAXALE Firestore] Client is offline or unreachable.");
+    const code = (error as { code?: string } | null)?.code;
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      code === "unavailable" ||
+      message.includes("the client is offline") ||
+      message.includes("unavailable")
+    ) {
+      console.warn("[QAXALE Firestore] Backend temporarily unreachable; operating with local cache until online.");
     }
   }
 }
-testConnection();
+void testConnection();
 
 /**
  * Persist or update user progress & memory profile in Firestore
@@ -91,23 +120,23 @@ export async function syncUserProgressToFirestore(
 
   try {
     const userDocRef = doc(db, "users", userId);
-    const payload: Record<string, any> = {
+    const payload: Record<string, any> = stripUndefinedValues({
       userId,
-      language,
-      completedLessonIds: progress.completedLessonIds || [],
-      completedChallengeIds: progress.completedChallengeIds || [],
-      totalXP: progress.totalXP || 0,
-      streakDays: progress.streakDays || 1,
-      lastActiveDate: progress.lastActiveDate || new Date().toISOString().split("T")[0],
-      bookmarkedTerms: progress.bookmarkedTerms || [],
-      solvedQuizzesCount: progress.solvedQuizzesCount || 0,
-      interpretedConceptsCount: progress.interpretedConceptsCount || 0,
-      projectsCreatedCount: progress.projectsCreatedCount || 0,
+      language: language === "en" ? "en" : "om",
+      completedLessonIds: (progress.completedLessonIds || []).slice(0, 500),
+      completedChallengeIds: (progress.completedChallengeIds || []).slice(0, 500),
+      totalXP: Math.max(0, Math.min(10000000, Number(progress.totalXP) || 0)),
+      streakDays: Math.max(0, Math.min(36500, Number(progress.streakDays) || 1)),
+      lastActiveDate: String(progress.lastActiveDate || new Date().toISOString().split("T")[0]).slice(0, 32),
+      bookmarkedTerms: (progress.bookmarkedTerms || []).slice(0, 500),
+      solvedQuizzesCount: Math.max(0, Number(progress.solvedQuizzesCount) || 0),
+      interpretedConceptsCount: Math.max(0, Number(progress.interpretedConceptsCount) || 0),
+      projectsCreatedCount: Math.max(0, Number(progress.projectsCreatedCount) || 0),
       updatedAt: serverTimestamp(),
-    };
+    });
 
     if (userMemory) {
-      payload.userMemory = userMemory;
+      payload.userMemory = stripUndefinedValues(userMemory);
     }
 
     await setDoc(userDocRef, payload, { merge: true });
@@ -115,7 +144,13 @@ export async function syncUserProgressToFirestore(
     if (String(err).includes("permission-denied") || String(err).includes("insufficient permissions")) {
       handleFirestoreError(err, OperationType.WRITE, `users/${userId}`);
     }
-    console.warn("Firestore user progress sync skipped or delayed:", err);
+    performanceMonitor.recordError({
+      category: "db",
+      endpoint: `users/${userId}`,
+      code: "PROGRESS_SYNC_WARN",
+      message: err instanceof Error ? err.message : String(err),
+    });
+    console.warn("Firestore user progress sync skipped or delayed:", sanitizeTelemetryText(err, 160));
   }
 }
 
@@ -187,19 +222,12 @@ export async function saveConversationToFirestore(
   }
 
   try {
-    const convDocRef = doc(db, "conversations", conv.id);
+    const cleanPayload = sanitizeConversationForFirestore(conv, userId);
+    const convDocRef = doc(db, "conversations", cleanPayload.id);
     await setDoc(
       convDocRef,
       {
-        id: conv.id,
-        userId,
-        title: conv.title,
-        language: conv.language,
-        messages: conv.messages,
-        summary: conv.summary || null,
-        keyTakeaways: conv.keyTakeaways || [],
-        createdAt: conv.createdAt,
-        updatedAt: conv.updatedAt || Date.now(),
+        ...cleanPayload,
         syncedAt: serverTimestamp(),
       },
       { merge: true }
@@ -208,7 +236,13 @@ export async function saveConversationToFirestore(
     if (String(err).includes("permission-denied") || String(err).includes("insufficient permissions")) {
       handleFirestoreError(err, OperationType.WRITE, `conversations/${conv.id}`);
     }
-    console.warn("Firestore conversation save warning:", err);
+    performanceMonitor.recordError({
+      category: "db",
+      endpoint: `conversations/${conv.id}`,
+      code: "CONVERSATION_SAVE_WARN",
+      message: err instanceof Error ? err.message : String(err),
+    });
+    console.warn("Firestore conversation save warning:", sanitizeTelemetryText(err, 160));
   }
 }
 
@@ -228,7 +262,6 @@ export async function loadConversationsFromFirestore(
     const q = query(
       convsRef,
       where("userId", "==", userId),
-      orderBy("updatedAt", "desc"),
       limit(50)
     );
 
@@ -248,6 +281,7 @@ export async function loadConversationsFromFirestore(
           keyTakeaways: Array.isArray(d.keyTakeaways) ? d.keyTakeaways : undefined,
         });
       });
+      results.sort((a, b) => b.updatedAt - a.updatedAt);
       return results;
     }
   } catch (err) {
@@ -271,8 +305,12 @@ export async function deleteConversationFromFirestore(convId: string): Promise<v
     if (String(err).includes("permission-denied") || String(err).includes("insufficient permissions")) {
       handleFirestoreError(err, OperationType.DELETE, `conversations/${convId}`);
     }
-    console.warn("Firestore delete conversation warning:", err);
+    console.warn("Firestore delete conversation warning:", sanitizeTelemetryText(err, 160));
   }
+}
+
+function stripUndefined<T>(value: T): T {
+  return stripUndefinedValues(value);
 }
 
 /**
@@ -289,25 +327,30 @@ export async function saveAutonomousMissionToFirestore(
 
   try {
     const taskDocRef = doc(db, "autonomous_tasks", mission.id);
-    await setDoc(
-      taskDocRef,
-      {
-        id: mission.id,
-        userId: userId,
-        title: mission.title,
-        goal: mission.goal,
-        domain: mission.domain,
-        autonomyMode: mission.autonomyMode,
-        status: mission.status,
-        confidenceScore: mission.confidenceScore || 0,
-        steps: mission.steps || [],
-        synthesis: mission.synthesis || null,
-        createdAt: mission.createdAt || Date.now(),
-        completedAt: mission.completedAt || null,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const payload: Record<string, any> = {
+      id: mission.id,
+      userId: userId,
+      title: (mission.title || mission.goal || "Autonomous Mission").slice(0, 200),
+      goal: (mission.goal || "Mission objective").slice(0, 4000),
+      domain: (mission.domain || "custom").slice(0, 64),
+      autonomyMode: mission.autonomyMode || "full",
+      status: (mission.status || "completed").slice(0, 64),
+      confidenceScore: mission.confidenceScore || 0,
+      steps: stripUndefined((mission.steps || []).slice(0, 100)),
+      synthesis: mission.synthesis ? stripUndefined(mission.synthesis) : null,
+      createdAt: mission.createdAt || Date.now(),
+      completedAt: mission.completedAt || null,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (mission.taskCategory) payload.taskCategory = mission.taskCategory;
+    if (mission.durableState) payload.durableState = mission.durableState.slice(0, 64);
+    if (mission.idempotencyKey) payload.idempotencyKey = mission.idempotencyKey.slice(0, 128);
+    if (mission.checkpoint) payload.checkpoint = stripUndefined(mission.checkpoint);
+    if (mission.preparationReport) payload.preparationReport = stripUndefined(mission.preparationReport);
+    if (mission.completionReport) payload.completionReport = stripUndefined(mission.completionReport);
+
+    await setDoc(taskDocRef, payload, { merge: true });
   } catch (err) {
     if (String(err).includes("permission-denied") || String(err).includes("insufficient permissions")) {
       handleFirestoreError(err, OperationType.WRITE, `autonomous_tasks/${mission.id}`);
@@ -345,10 +388,16 @@ export async function loadAutonomousMissionsFromFirestore(
           title: d.title || "Autonomous Mission",
           goal: d.goal || "",
           domain: d.domain || "custom",
+          taskCategory: d.taskCategory || undefined,
           autonomyMode: d.autonomyMode || "full",
           status: d.status || "completed",
+          durableState: d.durableState || undefined,
+          idempotencyKey: d.idempotencyKey || undefined,
           confidenceScore: typeof d.confidenceScore === "number" ? d.confidenceScore : 85,
           steps: Array.isArray(d.steps) ? d.steps : [],
+          checkpoint: d.checkpoint || undefined,
+          preparationReport: d.preparationReport || undefined,
+          completionReport: d.completionReport || undefined,
           synthesis: d.synthesis || undefined,
           createdAt: typeof d.createdAt === "number" ? d.createdAt : Date.now(),
           completedAt: typeof d.completedAt === "number" ? d.completedAt : undefined,

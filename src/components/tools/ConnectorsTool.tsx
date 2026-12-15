@@ -27,6 +27,7 @@ import {
   WebhookConnectorResult,
   ExportConnectorResult,
 } from "../../services/api";
+import { safeCopyToClipboard } from "../../utils/safeBrowser";
 
 export const ConnectorsTool: React.FC = () => {
   const { language, conversations, progress } = useApp();
@@ -61,12 +62,17 @@ export const ConnectorsTool: React.FC = () => {
   const handleRunExport = async () => {
     if (!exportContent.trim() || exportLoading) return;
     setExportLoading(true);
-    const res = await exportDocumentData(exportTitle, exportContent, exportFormat, {
-      exportedBy: "QAXALE User",
-      source: "QAXALE Workbench",
-    });
-    setExportResult(res);
-    setExportLoading(false);
+    try {
+      const res = await exportDocumentData(exportTitle, exportContent, exportFormat, {
+        exportedBy: "QAXALE User",
+        source: "QAXALE Workbench",
+      });
+      setExportResult(res);
+    } catch (err) {
+      console.error("[QAXALE Connectors] Export failed:", err);
+    } finally {
+      setExportLoading(false);
+    }
   };
 
   const handleDownloadExport = () => {
@@ -84,9 +90,12 @@ export const ConnectorsTool: React.FC = () => {
 
   const handleCopyExport = () => {
     if (!exportResult) return;
-    navigator.clipboard.writeText(exportResult.content);
-    setCopiedExport(true);
-    setTimeout(() => setCopiedExport(false), 2000);
+    void safeCopyToClipboard(exportResult.content).then((ok) => {
+      if (ok) {
+        setCopiedExport(true);
+        setTimeout(() => setCopiedExport(false), 2000);
+      }
+    });
   };
 
   const handleDispatchWebhook = async (e: React.FormEvent) => {

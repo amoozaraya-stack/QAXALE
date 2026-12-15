@@ -12,11 +12,13 @@ import {
   Layers,
   ChevronRight,
   BookOpen,
+  AlertCircle,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { CODING_CURRICULUM, CODING_CHALLENGES, CodeLessonUnit } from "../data/codingCurriculum";
 import { CodeChallenge } from "../types";
 import { explainCode, executeCode, CodeExplainApiResponse } from "../services/api";
+import { safeCopyToClipboard } from "../utils/safeBrowser";
 
 export const CodeView: React.FC = () => {
   const { language, progress, completeChallenge } = useApp();
@@ -30,6 +32,7 @@ export const CodeView: React.FC = () => {
   const [executionError, setExecutionError] = useState<string>("");
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [isExplaining, setIsExplaining] = useState<boolean>(false);
+  const [explainError, setExplainError] = useState<string>("");
   const [aiExplanation, setAiExplanation] = useState<CodeExplainApiResponse | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
 
@@ -53,13 +56,14 @@ export const CodeView: React.FC = () => {
   };
 
   const handleRunCode = async () => {
+    if (!codeContent.trim() || isRunning) return;
     setIsRunning(true);
     setOutputConsole("");
     setExecutionError("");
 
     try {
       if (currentLang === "html") {
-        setOutputConsole("[HTML Preview Rendered Below]");
+        setOutputConsole("[Sandboxed HTML Preview Rendered Below]");
       } else {
         const result = await executeCode(codeContent, currentLang);
         if (result.stderr) {
@@ -67,7 +71,9 @@ export const CodeView: React.FC = () => {
         }
         setOutputConsole(result.stdout || (result.stderr ? "" : "Program exited cleanly."));
 
-        if (selectedChallenge && (result.stdout.trim().includes(selectedChallenge.expectedOutput.trim()) || result.exitCode === 0)) {
+        const stdoutClean = (result?.stdout || "").trim();
+        const expectedClean = (selectedChallenge?.expectedOutput || "").trim();
+        if (selectedChallenge && ((expectedClean && stdoutClean.includes(expectedClean)) || result?.exitCode === 0)) {
           completeChallenge(selectedChallenge.id, 80);
         }
       }
@@ -82,22 +88,34 @@ export const CodeView: React.FC = () => {
     if (!codeContent.trim() || isExplaining) return;
     setIsExplaining(true);
     setAiExplanation(null);
+    setExplainError("");
 
     const lang = selectedChallenge ? selectedChallenge.language : selectedUnit.language;
     try {
       const result = await explainCode(codeContent, lang, language);
-      setAiExplanation(result);
-    } catch (err) {
+      if (result.success === false) {
+        setExplainError(
+          result.summary ||
+            (language === "om" ? "Ibsa koodii argachuun hin danda'amne." : "Could not explain code right now.")
+        );
+      } else {
+        setAiExplanation(result);
+      }
+    } catch (err: any) {
       console.error(err);
+      setExplainError(err?.message || "Failed to generate code explanation.");
     } finally {
       setIsExplaining(false);
     }
   };
 
   const handleCopyCode = () => {
-    navigator.clipboard.writeText(codeContent);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    void safeCopyToClipboard(codeContent).then((ok) => {
+      if (ok) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    });
   };
 
   const handleResetCode = () => {
@@ -284,8 +302,8 @@ export const CodeView: React.FC = () => {
           <button
             id="code-run-btn"
             onClick={handleRunCode}
-            disabled={isRunning}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold transition-all shadow-md active:scale-95"
+            disabled={isRunning || !codeContent.trim()}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-bold transition-all shadow-md active:scale-95"
           >
             <Play className="w-3.5 h-3.5 fill-slate-950" />
             <span>
@@ -315,9 +333,14 @@ export const CodeView: React.FC = () => {
           ) : null}
         </div>
 
-        {selectedUnit.language === "html" && outputConsole ? (
-          <div className="p-3 bg-white/5 rounded-xl border border-slate-800">
-            <div dangerouslySetInnerHTML={{ __html: codeContent }} />
+        {currentLang === "html" && outputConsole ? (
+          <div className="p-2 bg-white/5 rounded-xl border border-slate-800">
+            <iframe
+              title="HTML Preview"
+              sandbox=""
+              srcDoc={codeContent}
+              className="w-full min-h-[160px] rounded-lg bg-white border-0"
+            />
           </div>
         ) : (
           <div className="space-y-2">
@@ -339,6 +362,22 @@ export const CodeView: React.FC = () => {
           </div>
         )}
       </div>
+
+      {explainError && (
+        <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="truncate">{explainError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleExplainWithAi()}
+            className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0"
+          >
+            {language === "om" ? "Irra deebi'i" : "Retry"}
+          </button>
+        </div>
+      )}
 
       {/* AI Deep Code Explanation Result Panel */}
       {aiExplanation && (

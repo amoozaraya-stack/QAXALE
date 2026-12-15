@@ -98,9 +98,13 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
     generateCurrentEpisodeBrief,
     conversations,
     activeConversationId,
+    engagementProfile,
+    clearEngagementData,
+    toggleEngagementTracking,
+    toggleAlerts,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<"semantic" | "episodic" | "working">("semantic");
+  const [activeTab, setActiveTab] = useState<"semantic" | "episodic" | "working" | "engagement">("semantic");
   const [selectedCategory, setSelectedCategory] = useState<MemoryCategory | "all">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [showAddForm, setShowAddForm] = useState(false);
@@ -262,14 +266,27 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab("working")}
-            className={`pb-2.5 px-3 font-bold border-b-2 transition-all flex items-center gap-1.5 ${
+            className={`pb-2.5 px-3 font-bold border-b-2 transition-all flex items-center gap-1.5 shrink-0 ${
               activeTab === "working"
                 ? "border-emerald-400 text-emerald-300"
                 : "border-transparent text-slate-400 hover:text-slate-200"
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>{isOm ? "Layer 1 & Seera" : "Layer 1 & Risk Controls"}</span>
+            <span>{isOm ? "Layer 1 & Seera" : "Layer 1 & Controls"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("engagement")}
+            className={`pb-2.5 px-3 font-bold border-b-2 transition-all flex items-center gap-1.5 shrink-0 ${
+              activeTab === "engagement"
+                ? "border-sky-400 text-sky-300"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5" />
+            <span>{isOm ? "Signals & Privacy" : "Signals & Privacy"}</span>
           </button>
         </div>
 
@@ -670,59 +687,60 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                 </div>
               </div>
 
-              {/* Risk Policy & Bankroll Limit */}
-              <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>{isOm ? "Seera Daangaa Balaa (Risk Policy)" : "Risk Policy & Capital Preserver"}</span>
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: "conservative", label: "Conservative (Half-Kelly)" },
-                      { id: "moderate", label: "Moderate (Standard)" },
-                      { id: "educational-only", label: "Strict Educational" },
-                    ] as const
-                  ).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => updateUserMemory({ riskTolerance: p.id })}
-                      className={`p-2.5 rounded-xl border text-[11px] font-bold transition-all text-center leading-tight ${
-                        userMemory.riskTolerance === p.id
-                          ? "bg-emerald-500/20 border-emerald-400 text-emerald-300"
-                          : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Bankroll Max Stake Cap */}
-              <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-300 font-medium">
-                    {isOm ? "Daangaa Qoodiinsa Qabeenyaa Ol'aanaa:" : "Max Capital Allocation Cap:"}
+              {/* Optional Decision-Math & Risk Preferences (Collapsed by default) */}
+              <details className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3 space-y-3">
+                <summary className="text-xs font-bold text-slate-400 hover:text-slate-200 cursor-pointer flex items-center gap-1.5 select-none">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>
+                    {isOm
+                      ? "Qindaa'ina Dabalataa: Saayinsii Murtoo & Daangaa Balaa (Filannoo)"
+                      : "Optional Decision-Math & Risk Preferences"}
                   </span>
-                  <span className="font-mono font-bold text-amber-400">{userMemory.bankrollLimitPct}% of bankroll</span>
+                </summary>
+
+                <div className="pt-3 space-y-3">
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: "educational-only", label: "General / Educational" },
+                        { id: "moderate", label: "Moderate (Standard)" },
+                        { id: "conservative", label: "Conservative (Half-Kelly)" },
+                      ] as const
+                    ).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => updateUserMemory({ riskTolerance: p.id })}
+                        className={`p-2 rounded-xl border text-[11px] font-bold transition-all text-center leading-tight ${
+                          userMemory.riskTolerance === p.id
+                            ? "bg-emerald-500/20 border-emerald-400 text-emerald-300"
+                            : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300 font-medium">
+                        {isOm ? "Daangaa Qoodiinsa Qabeenyaa (Optional):" : "Optional Allocation Cap:"}
+                      </span>
+                      <span className="font-mono font-bold text-amber-400">{userMemory.bankrollLimitPct}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.5"
+                      max="5.0"
+                      step="0.5"
+                      value={userMemory.bankrollLimitPct}
+                      onChange={(e) => updateUserMemory({ bankrollLimitPct: parseFloat(e.target.value) })}
+                      className="w-full accent-amber-400 cursor-pointer h-1.5 bg-slate-900 rounded-lg"
+                    />
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min="0.5"
-                  max="5.0"
-                  step="0.5"
-                  value={userMemory.bankrollLimitPct}
-                  onChange={(e) => updateUserMemory({ bankrollLimitPct: parseFloat(e.target.value) })}
-                  className="w-full accent-amber-400 cursor-pointer h-1.5 bg-slate-900 rounded-lg"
-                />
-                <p className="text-[10px] text-slate-500">
-                  {isOm
-                    ? "Balaa kasaaraa guutuu hir'isuuf qoodiinsi 1-2.5% gidduu ta'uu qaba."
-                    : "Half-Kelly recommends capping exposure to 1-2.5% to protect against standard drawdowns."}
-                </p>
-              </div>
+              </details>
 
               {/* Privacy & Complete Purge Section */}
               <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 space-y-2">
@@ -768,6 +786,120 @@ export const MemoryInspectorModal: React.FC<MemoryInspectorModalProps> = ({
                     ? "Yaadannoowwan Semantic fi Episodic hunda haquun gara qulqullina bu'uuraatti deebisa. Daataan Firestore irraas guutummaatti ni haqama."
                     : "Permanently erases all semantic facts, episodic briefs, and remembered context from your device and isolated Firestore subcollections."}
                 </p>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: PRIVACY-CONSCIOUS ENGAGEMENT INTELLIGENCE & ALERTS */}
+          {activeTab === "engagement" && (
+            <div className="space-y-4">
+              {/* Privacy Toggles */}
+              <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-xs font-bold text-white">
+                      {isOm ? "To'annoo Engagement Signals" : "Privacy-Conscious Engagement Tracking"}
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {isOm
+                        ? "Mata-dureewwan deddeebi'an fi sadarkaa ibsaa of-eeggannoon qaba; amala dhuunfaa dhokataa hin ijaaru."
+                        : "Separates explicit preferences from temporary interests; never builds sensitive psychological profiles."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleEngagementTracking(!(userMemory.engagementTrackingEnabled !== false && engagementProfile.trackingEnabled))}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all shrink-0 ${
+                      userMemory.engagementTrackingEnabled !== false && engagementProfile.trackingEnabled
+                        ? "bg-emerald-500/20 border-emerald-400 text-emerald-300"
+                        : "bg-slate-900 border-slate-700 text-slate-400"
+                    }`}
+                  >
+                    {userMemory.engagementTrackingEnabled !== false && engagementProfile.trackingEnabled
+                      ? isOm ? "Banaa (ON)" : "Enabled"
+                      : isOm ? "Cufaa (OFF)" : "Paused"}
+                  </button>
+                </div>
+
+                <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-xs font-bold text-white">
+                      {isOm ? "Hubachiisawwan Haala Qabatamaa (Alerts)" : "Evidence-Based Situational Alerts"}
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      {isOm
+                        ? "Odeeffannoo hir'ate, ragaa yeroo darbe, ykn dogoggora sirnaa qofa yoo mirkanaa'e si beeksisa."
+                        : "Surfaces verified alerts only for missing context, unverified time-sensitive queries, or real API failures."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggleAlerts(userMemory.alertsEnabled === false)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all shrink-0 ${
+                      userMemory.alertsEnabled !== false
+                        ? "bg-amber-500/20 border-amber-400 text-amber-300"
+                        : "bg-slate-900 border-slate-700 text-slate-400"
+                    }`}
+                  >
+                    {userMemory.alertsEnabled !== false
+                      ? isOm ? "Banaa (ON)" : "Enabled"
+                      : isOm ? "Cufaa (OFF)" : "Disabled"}
+                  </button>
+                </div>
+              </div>
+
+              {/* 4-Tier Signal Breakdown */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                    {isOm ? "Sadarkaa Signalii 4 (Distinguished Tiers)" : "Observed Signal Classification (4 Tiers)"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearEngagementData}
+                    className="text-[11px] font-bold text-rose-400 hover:underline"
+                  >
+                    {isOm ? "Signalii Qulqulleessi" : "Clear Engagement Signals"}
+                  </button>
+                </div>
+
+                {engagementProfile.signals.length === 0 ? (
+                  <div className="p-6 text-center rounded-2xl bg-slate-950 border border-slate-800 text-xs text-slate-400">
+                    {isOm
+                      ? "Ammaaf signaliin qabame hin jiru. Haasaan kee akkaataa itti fufeen argama."
+                      : "No interaction signals recorded yet. Signals appear transparently as you converse."}
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    {engagementProfile.signals.map((sig) => {
+                      const tierBadge =
+                        sig.tier === "explicit_preference"
+                          ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                          : sig.tier === "observed_pattern"
+                          ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                          : sig.tier === "temporary_interest"
+                          ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                          : "bg-slate-800 text-slate-400 border-slate-700";
+                      return (
+                        <div
+                          key={sig.id}
+                          className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className={`inline-block text-[9px] font-mono px-1.5 py-0.5 rounded border mb-1 ${tierBadge}`}>
+                              {sig.tier.replace(/_/g, " ")}
+                            </span>
+                            <p className="text-slate-200 font-medium truncate">{sig.label}</p>
+                          </div>
+                          <div className="text-right text-[10px] font-mono text-slate-400 shrink-0">
+                            <div>{Math.round(sig.confidence * 100)}% conf</div>
+                            <div>{sig.occurrences}x</div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}

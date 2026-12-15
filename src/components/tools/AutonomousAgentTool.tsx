@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../../context/AppContext";
 import { AutonomousMission, AutonomousDomain } from "../../types";
+import { safeCopyToClipboard } from "../../utils/safeBrowser";
 
 const MISSION_TEMPLATES: Array<{
   title: string;
@@ -74,13 +75,13 @@ const MISSION_TEMPLATES: Array<{
     tag: "Architecture",
   },
   {
-    title: "Decision Science & Probability: 10,000 Monte Carlo Risk Audit",
+    title: "Strategic Decision Analysis & Systems Trade-Offs",
     domain: "decision-science",
     objective: {
-      om: "Herrega carraa fi variance xiinxali, siimuleeshinii Monte Carlo yaalii 10,000 gaggeessi, akkasumas balaa qabeenya dhabuu fi seera Half-Kelly qoradhu.",
-      en: "Synthesize empirical probability distribution, execute 10,000-trial Monte Carlo stochastic simulation, and enforce Half-Kelly risk bounds.",
+      om: "Murtoo daldalaa ykn pirojektii teeknolojii madaaluuf bu'aa, balaa, fi filannoowwan adda addaa ragaadhaan xiinxali.",
+      en: "Evaluate strategic trade-offs, uncertainty factors, and actionable risk controls for launching a local digital education initiative.",
     },
-    tag: "Decision Math",
+    tag: "Strategy",
   },
 ];
 
@@ -93,6 +94,8 @@ export const AutonomousAgentTool: React.FC = () => {
     isAgentRunning,
     agentStatusText,
     executeAutonomousMission,
+    resumeAutonomousMission,
+    approvePendingMission,
     abortAutonomousMission,
     deleteAutonomousMission,
     setActiveTab,
@@ -132,18 +135,21 @@ export const AutonomousAgentTool: React.FC = () => {
   };
 
   const handleCopyMarkdown = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedDossier(true);
-    setTimeout(() => setCopiedDossier(false), 2200);
+    void safeCopyToClipboard(text).then((ok) => {
+      if (ok) {
+        setCopiedDossier(true);
+        setTimeout(() => setCopiedDossier(false), 2200);
+      }
+    });
   };
 
   const handleSendDossierToChat = (mission: AutonomousMission) => {
     const title = mission.title || "Autonomous Mission Analysis";
     const convId = createConversation(`[Agent] ${title.slice(0, 20)}`);
-    const summary = mission.synthesis?.executiveSummary[language] || mission.goal;
+    const summary = mission.synthesis?.executiveSummary?.[language] || mission.goal;
     const directives =
-      mission.synthesis?.actionableDirectives
-        .map((d) => `- **${d.title}** (${d.priority.toUpperCase()}): ${d.desc}`)
+      (mission.synthesis?.actionableDirectives || [])
+        .map((d) => `- **${d.title}** (${(d.priority || "medium").toUpperCase()}): ${d.desc}`)
         .join("\n") || "";
 
     const messageContent = `### 🤖 QAXALE Autonomous Mission Dossier: ${title}
@@ -325,8 +331,8 @@ ${directives}
             { id: "applied-science" as AutonomousDomain, label: { om: "Saayinsii Qabatamaa", en: "Applied Science" } },
             { id: "tech" as AutonomousDomain, label: { om: "Teeknoolojii & Koodii", en: "Tech & Architecture" } },
             { id: "decision-science" as AutonomousDomain, label: { om: "Saayinsii Murtoo", en: "Decision Theory" } },
-            { id: "sports" as AutonomousDomain, label: { om: "Ispoortii & Carraa", en: "Sports & Odds" } },
             { id: "custom" as AutonomousDomain, label: { om: "Kan Biroo", en: "Custom Goal" } },
+            { id: "sports" as AutonomousDomain, label: { om: "Ispoortii (Filannoo)", en: "Sports (Optional)" } },
           ].map((dom) => (
             <button
               key={dom.id}
@@ -519,6 +525,70 @@ ${directives}
               </div>
             </div>
 
+            {/* Mission Preparation & Honest Completion Continuity Card */}
+            {(activeMission.preparationReport || activeMission.completionReport) && (
+              <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2 text-xs">
+                {activeMission.preparationReport && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase">
+                        {language === "om" ? "Gosa Hojii:" : "Category:"}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[10px] text-amber-300">
+                        {activeMission.preparationReport.category}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[10px] text-sky-300 uppercase">
+                        {activeMission.preparationReport.priority}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      Readiness: {activeMission.preparationReport.readinessAtStart} · State:{" "}
+                      {activeMission.durableState || activeMission.status}
+                    </span>
+                  </div>
+                )}
+
+                {activeMission.completionReport && (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-200">
+                        {language === "om" ? "Gabaasa Xumura Hojii:" : "Outcome Report:"}{" "}
+                        <span className="font-mono uppercase text-amber-300">
+                          {activeMission.completionReport.outcome}
+                        </span>
+                      </span>
+                      {(activeMission.status === "paused" ||
+                        activeMission.status === "failed" ||
+                        activeMission.durableState === "interrupted" ||
+                        activeMission.durableState === "failed") &&
+                        !isAgentRunning && (
+                          <button
+                            type="button"
+                            onClick={() => resumeAutonomousMission(activeMission.id)}
+                            className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] flex items-center gap-1 transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>
+                              {language === "om" ? "Checkpoint Irraa Itti Fufi" : "Resume from Checkpoint"}
+                            </span>
+                          </button>
+                        )}
+                    </div>
+                    <p className="text-[11px] text-slate-300">{activeMission.completionReport.summary}</p>
+                    {activeMission.completionReport.unfinishedWork.length > 0 && (
+                      <div className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded p-2">
+                        {activeMission.completionReport.unfinishedWork.join(" | ")}
+                      </div>
+                    )}
+                    <div className="text-[10px] text-slate-400">
+                      {language === "om" ? "Tarkaanfii itti aanu:" : "Recommended:"}{" "}
+                      {activeMission.completionReport.recommendedAction}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Human-in-the-Loop Consequential Action Approval Card */}
             {activeMission.pendingApprovalStep && (
               <div className="p-3.5 rounded-xl bg-amber-500/15 border-2 border-amber-500/40 space-y-2 animate-in fade-in">
@@ -539,17 +609,9 @@ ${directives}
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => {
-                      // Mark approved and continue
-                      if (activeMission) {
-                        setActiveMission({
-                          ...activeMission,
-                          status: "executing",
-                          pendingApprovalStep: undefined,
-                        });
-                      }
-                    }}
-                    className="flex-1 py-1.5 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition-colors flex items-center justify-center gap-1.5"
+                    disabled={isAgentRunning}
+                    onClick={() => approvePendingMission(activeMission.id)}
+                    className="flex-1 py-1.5 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>{language === "om" ? "Eeyyee, Raawwadhu" : "Approve & Execute"}</span>
@@ -719,15 +781,19 @@ ${directives}
                   <span>
                     {language === "om"
                       ? "Of-sirreessi raawwatameera: Dogoggorri mirkanaa'e kamiyyuu hin jiru, daangaan balaa eegameera."
-                      : "Self-correction verified: Zero false guarantee claims, zero negative probabilities, anti-chasing guardrails enforced."}
+                      : "Self-correction verified: Zero false certainty claims, evidence-grounded synthesis, and safety guardrails enforced."}
                   </span>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Stochastic & Monte Carlo Insight Card (if available) */}
-          {activeMission.steps.some((s) => s.dataPayload && s.dataPayload.trials) && (
+          {/* Stochastic & Monte Carlo Insight Card (only for explicit risk/probability simulations) */}
+          {activeMission.steps.some(
+            (s) =>
+              s.dataPayload &&
+              (s.dataPayload.recommendedSafeFractionPct !== undefined || s.dataPayload.ruinProbabilityPct !== undefined)
+          ) && (
             <div className="p-4 rounded-2xl bg-gradient-to-br from-violet-950/40 via-slate-900 to-slate-900 border border-violet-500/30 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -748,7 +814,11 @@ ${directives}
               </div>
 
               {(() => {
-                const mcStep = activeMission.steps.find((s) => s.dataPayload && s.dataPayload.trials);
+                const mcStep = activeMission.steps.find(
+                  (s) =>
+                    s.dataPayload &&
+                    (s.dataPayload.recommendedSafeFractionPct !== undefined || s.dataPayload.ruinProbabilityPct !== undefined)
+                );
                 const data = mcStep?.dataPayload;
                 if (!data) return null;
 

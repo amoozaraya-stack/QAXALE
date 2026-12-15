@@ -110,6 +110,14 @@ Founder & Lead Architect — **ORONID TECH**
 
 ---
 
-## License
+---
 
-Private — All rights reserved.
+## License & Intellectual Property
+
+Copyright © 2026 **Hamza Yasin / ORONID TECH**. All rights reserved.
+
+- **Software License:** Proprietary Commercial License (see [`LICENSE`](./LICENSE))
+- **Brand & Trademark Policy:** Guidelines for QAXALE and ORONID TECH (see [`TRADEMARK.md`](./TRADEMARK.md))
+- **Security & Vulnerability Reporting:** Disclosure policy and contacts (see [`SECURITY.md`](./SECURITY.md))
+
+Unauthorized commercial resale, distribution, deceptive cloning, or predatory gambling utilization is strictly prohibited without prior written consent from the author.

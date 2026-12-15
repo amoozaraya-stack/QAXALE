@@ -15,6 +15,7 @@ import {
   Laptop,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
+import { safeCopyToClipboard } from "../utils/safeBrowser";
 
 export const InstallModal: React.FC = () => {
   const {
@@ -34,9 +35,12 @@ export const InstallModal: React.FC = () => {
   const currentUrl = window.location.href;
 
   const handleCopyUrl = () => {
-    navigator.clipboard.writeText(currentUrl);
-    setCopiedUrl(true);
-    setTimeout(() => setCopiedUrl(false), 2000);
+    void safeCopyToClipboard(currentUrl).then((ok) => {
+      if (ok) {
+        setCopiedUrl(true);
+        setTimeout(() => setCopiedUrl(false), 2000);
+      }
+    });
   };
 
   return (

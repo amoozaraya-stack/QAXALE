@@ -41,6 +41,152 @@ export interface ChatAttachment {
   textSnippet?: string;
 }
 
+export type ResponseRoutingMode =
+  | "instant"
+  | "contextual"
+  | "deep"
+  | "tool_assisted";
+
+export type SituationalIntent =
+  | "definition"
+  | "explanation"
+  | "action"
+  | "advice"
+  | "investigation"
+  | "translation"
+  | "coding"
+  | "document_analysis"
+  | "general";
+
+export interface ConceptualAnalysis {
+  centralConcept: string;
+  relatedConcepts: string[];
+  broaderDomain: string;
+  likelyUnderstood: string[];
+  needsClarification: string[];
+  relationalFramingHint: string;
+}
+
+export interface SituationalAssessment {
+  intent: SituationalIntent;
+  isFollowUp: boolean;
+  requiresCurrentData: boolean;
+  requiresDeepReasoning: boolean;
+  urgency: "normal" | "elevated" | "immediate";
+  missingInformation: string[];
+  recommendedMode: ResponseRoutingMode;
+  rationale: string;
+  activeObjective: string;
+  pipelinePath: string[];
+}
+
+export interface LayeredContextSummary {
+  immediateTurnsCount: number;
+  conversationalTopics: string[];
+  selectedSemanticCount: number;
+  selectedEpisodicCount: number;
+  externalSourcesCount: number;
+  taskConstraints: string[];
+  retrievalLatencyMs: number;
+  cacheHit: boolean;
+}
+
+export type EngagementSignalTier =
+  | "explicit_preference"
+  | "observed_pattern"
+  | "temporary_interest"
+  | "uncertain_inference";
+
+export interface EngagementSignal {
+  id: string;
+  tier: EngagementSignalTier;
+  category: "topic" | "depth" | "language" | "workflow" | "correction";
+  label: string;
+  confidence: number; // 0.0 - 1.0
+  occurrences: number;
+  lastObservedAt: number;
+  expiresAt?: number;
+}
+
+export interface EngagementProfile {
+  trackingEnabled: boolean;
+  preferredLanguageObserved: AppLanguage;
+  preferredDepthObserved: ResponseBrevity;
+  frequentSubjects: Array<{ topic: string; count: number; lastSeenAt: number }>;
+  frequentFeatures: Record<string, number>;
+  correctionsCount: number;
+  unfinishedObjectives: string[];
+  signals: EngagementSignal[];
+  updatedAt: number;
+}
+
+export interface SituationalAlert {
+  id: string;
+  category:
+    | "project_change"
+    | "missing_info"
+    | "deadline"
+    | "outdated_info"
+    | "workflow_error"
+    | "inconsistency";
+  severity: "critical" | "warning" | "info";
+  title: { om: string; en: string };
+  message: { om: string; en: string };
+  whyItMatters: { om: string; en: string };
+  source: string;
+  timestamp: number;
+  dismissed?: boolean;
+  actionTab?: NavTab;
+}
+
+export type OperationalErrorCategory = "app" | "backend" | "ai" | "db" | "network";
+
+export interface OperationalErrorEvent {
+  id: string;
+  timestamp: number;
+  category: OperationalErrorCategory;
+  endpoint: string;
+  code?: string;
+  message: string;
+}
+
+export interface PerformanceMetricSample {
+  id: string;
+  timestamp: number;
+  endpoint: string;
+  routingMode?: ResponseRoutingMode;
+  model?: string;
+  ttftMs?: number;
+  totalLatencyMs: number;
+  contextRetrievalMs?: number;
+  toolLatencyMs?: number;
+  success: boolean;
+  streamInterrupted?: boolean;
+  fallbackUsed?: boolean;
+  cacheHit?: boolean;
+  errorCategory?: OperationalErrorCategory;
+  errorCode?: string;
+  errorMessage?: string;
+  estimatedInputTokens?: number;
+  estimatedOutputTokens?: number;
+  estimatedCostUsd?: number;
+}
+
+export interface PerformanceSummary {
+  totalRequests: number;
+  avgLatencyMs: number;
+  avgTtftMs: number;
+  avgContextRetrievalMs: number;
+  failureRate: number;
+  streamInterruptionRate: number;
+  cacheHitRate: number;
+  byMode: Record<string, { count: number; avgLatencyMs: number; avgTtftMs: number }>;
+  errorCounts?: Record<OperationalErrorCategory, number>;
+  totalEstimatedTokens?: number;
+  totalEstimatedCostUsd?: number;
+  recentErrors?: OperationalErrorEvent[];
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -48,6 +194,12 @@ export interface ChatMessage {
   timestamp: number;
   mode?: ChatMode;
   brevity?: ResponseBrevity;
+  routingMode?: ResponseRoutingMode;
+  modelUsed?: string;
+  ttftMs?: number;
+  totalLatencyMs?: number;
+  conceptualLinks?: string[];
+  situationalIntent?: SituationalIntent;
   autonomousToolsUsed?: string[];
   attachments?: ChatAttachment[];
   layers?: Record<string, string>;
@@ -101,6 +253,9 @@ export interface ContextPackage {
   episodicSummaries: EpisodicMemory[];
   semanticMemories: SemanticMemoryItem[];
   formattedDirective: string;
+  situationalAssessment?: SituationalAssessment;
+  conceptualAnalysis?: ConceptualAnalysis;
+  layeredSummary?: LayeredContextSummary;
 }
 
 export interface UserMemoryProfile {
@@ -113,6 +268,8 @@ export interface UserMemoryProfile {
   updatedAt: number;
   semanticMemories?: SemanticMemoryItem[];
   episodicMemories?: EpisodicMemory[];
+  alertsEnabled?: boolean;
+  engagementTrackingEnabled?: boolean;
 }
 
 export interface Conversation {
@@ -497,12 +654,18 @@ export interface AutonomousMission {
   title: string;
   goal: string;
   domain: AutonomousDomain;
+  taskCategory?: FormalTaskCategory;
   autonomyMode: "full" | "human-in-the-loop";
   status: AutonomousMissionStatus;
+  durableState?: DurableTaskState;
+  idempotencyKey?: string;
   executionPhase?: AgentExecutionPhase;
   confidenceScore: number;
   steps: AutonomousStepLog[];
   synthesis?: AutonomousMissionSynthesis;
+  preparationReport?: MissionPreparationReport;
+  checkpoint?: TaskCheckpoint;
+  completionReport?: TaskCompletionReport;
   isWatchdogMission?: boolean;
   budget?: ExecutionBudget;
   pendingApprovalStep?: AutonomousStepLog;
@@ -706,5 +869,169 @@ export interface SharedTaskState {
     directives: Array<{ title: string; priority: "high" | "medium" | "low" }>;
   };
 }
+
+// ============================================================================
+// QAXALE Independent Intelligence Infrastructure & Operational Readiness Types
+// ============================================================================
+
+export type OperationalState =
+  | "READY"
+  | "DEGRADED"
+  | "LIMITED"
+  | "RECOVERING"
+  | "UNAVAILABLE";
+
+export type ReadinessComponentId =
+  | "backend"
+  | "ai_provider"
+  | "authentication"
+  | "database"
+  | "memory"
+  | "tool_registry"
+  | "file_processing"
+  | "external_integrations"
+  | "network"
+  | "background_maintenance"
+  | "execution_resources";
+
+export interface ComponentReadiness {
+  id: ReadinessComponentId;
+  label: string;
+  state: OperationalState;
+  healthy: boolean;
+  latencyMs: number;
+  detail: string;
+  lastCheckedAt: number;
+  requiredForCore: boolean;
+}
+
+export interface OperationalIncident {
+  id: string;
+  component: ReadinessComponentId | "mission" | "provider";
+  severity: "info" | "warning" | "critical";
+  message: string;
+  recoverable: boolean;
+  resolved: boolean;
+  timestamp: number;
+}
+
+export interface ReadinessReport {
+  overallState: OperationalState;
+  summary: string;
+  components: ComponentReadiness[];
+  activeTasksCount: number;
+  failedTasksCount: number;
+  recoverableTasksCount: number;
+  providers: Array<{
+    id: string;
+    name: string;
+    kind: "primary" | "compatible_external" | "local_degraded";
+    configured: boolean;
+    available: boolean;
+    state: OperationalState;
+    reason?: string;
+  }>;
+  scheduledMaintenanceActive: boolean;
+  lastMaintenanceAt: number | null;
+  incidents: OperationalIncident[];
+  checkedAt: number;
+}
+
+export type FormalTaskCategory =
+  | "informational"
+  | "research_analytical"
+  | "technical_dev"
+  | "document_knowledge"
+  | "strategic_planning"
+  | "specialized_professional"
+  | "critical_high_consequence";
+
+export type DurableTaskState =
+  | "pending"
+  | "prepared"
+  | "running"
+  | "waiting_for_input"
+  | "waiting_for_approval"
+  | "interrupted"
+  | "recovering"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type PreparationStage =
+  | "UNDERSTAND"
+  | "CLASSIFY"
+  | "ASSESS_READINESS"
+  | "IDENTIFY_DEPENDENCIES"
+  | "RETRIEVE_CONTEXT"
+  | "PLAN"
+  | "VALIDATE_RESOURCES"
+  | "EXECUTE"
+  | "VERIFY"
+  | "DELIVER"
+  | "RECORD_OUTCOME";
+
+export interface MissionPreparationReport {
+  taskId: string;
+  category: FormalTaskCategory;
+  priority: "low" | "normal" | "high" | "critical";
+  readinessAtStart: OperationalState;
+  canProceed: boolean;
+  requiresApproval: boolean;
+  requiredCapabilities: string[];
+  missingDependencies: string[];
+  safestAlternative?: string;
+  verificationCriteria: string[];
+  expectedDeliverables: string[];
+  stageReached: PreparationStage;
+  preparedAt: number;
+}
+
+export interface TaskCheckpoint {
+  taskId: string;
+  idempotencyKey: string;
+  durableState: DurableTaskState;
+  lastCompletedStepIndex: number;
+  completedStepIds: string[];
+  accumulatedSteps: AutonomousStepLog[];
+  contextSnapshot?: string;
+  errorHistory: Array<{
+    message: string;
+    code?: string;
+    recoverable: boolean;
+    timestamp: number;
+  }>;
+  updatedAt: number;
+}
+
+export type CompletionOutcome =
+  | "completed"
+  | "partially_completed"
+  | "awaiting_approval"
+  | "waiting_for_resources"
+  | "interrupted"
+  | "failed"
+  | "unverified";
+
+export interface TaskCompletionReport {
+  taskId: string;
+  outcome: CompletionOutcome;
+  summary: string;
+  completedWork: string[];
+  unfinishedWork: string[];
+  failureReason?: string;
+  recoverable: boolean;
+  recommendedAction: string;
+  verifiedClaimsCount: number;
+  reportedAt: number;
+}
+
+export type SpecialistReadinessStatus =
+  | "available"
+  | "tested"
+  | "limited"
+  | "unavailable"
+  | "under_development";
+
 
 

@@ -14,6 +14,7 @@ import {
   Hammer,
   Workflow,
   GraduationCap,
+  AlertCircle,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { sendChatMessage } from "../services/api";
@@ -49,6 +50,7 @@ export const InterpretView: React.FC = () => {
     | "check"
   >("all");
   const [isLoading, setIsLoading] = useState(false);
+  const [interpretError, setInterpretError] = useState<string | null>(null);
   const [result, setResult] = useState<InterpretResult | null>(null);
 
   const sampleConcepts = [
@@ -79,6 +81,7 @@ export const InterpretView: React.FC = () => {
     if (!target.trim() || isLoading) return;
 
     setIsLoading(true);
+    setInterpretError(null);
     setInputConcept(target);
 
     try {
@@ -138,9 +141,18 @@ Language: Respond in ${language === "om" ? "authentic, modern Afaan Oromoo (with
         };
       }
 
+      if (response.fallback) {
+        setInterpretError(
+          language === "om"
+            ? "Tajaajilli AI yeroof daanga'eera; ibsi bu'uuraa agarsiifameera."
+            : "Live AI was temporarily unavailable; showing resilient baseline breakdown."
+        );
+      }
+
       setResult(parsed);
-    } catch (e) {
+    } catch (e: any) {
       console.error("Interpret error:", e);
+      setInterpretError(e?.message || "Failed to interpret concept. Please retry.");
     } finally {
       setIsLoading(false);
     }
@@ -153,12 +165,15 @@ Language: Respond in ${language === "om" ? "authentic, modern Afaan Oromoo (with
         ? `Waa'ee "${result.concept}" irratti gadi fageenyaan na barsiisi. Sadarkaa itti aanu akkamittiin baradha?`
         : `Let's deep dive into "${result.concept}". How do I advance from here?`;
 
-    createConversation(result.concept);
-    addMessageToActiveConversation({
-      role: "user",
-      content: promptText,
-      mode: "agency-loop",
-    });
+    const convId = createConversation(result.concept);
+    addMessageToActiveConversation(
+      {
+        role: "user",
+        content: promptText,
+        mode: "agency-loop",
+      },
+      convId
+    );
     setActiveTab("chat");
   };
 
@@ -209,6 +224,22 @@ Language: Respond in ${language === "om" ? "authentic, modern Afaan Oromoo (with
           </button>
         </div>
       </div>
+
+      {interpretError && (
+        <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="truncate">{interpretError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleInterpret()}
+            className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold shrink-0"
+          >
+            {language === "om" ? "Irra deebi'i" : "Retry"}
+          </button>
+        </div>
+      )}
 
       {/* Suggested Quick Concepts */}
       {!result && !isLoading && (

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qaxale-cache-v4';
+const CACHE_NAME = 'qaxale-cache-v5';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -38,6 +38,16 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = event.request.url;
 
+  // Never intercept cross-origin requests (e.g., Firestore streaming/long-polling, Firebase Auth, Google APIs)
+  try {
+    const requestUrl = new URL(url);
+    if (requestUrl.origin !== self.location.origin) {
+      return;
+    }
+  } catch {
+    return;
+  }
+
   // Pass-through for non-GET, API, Vite dev server, and module imports
   if (
     event.request.method !== 'GET' ||
@@ -55,8 +65,8 @@ self.addEventListener('fetch', (event) => {
   // Only navigation requests (page loads) may fall back to index.html
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request).catch(() => {
-        return caches.match('/index.html') || caches.match('/');
+      fetch(event.request).catch(async () => {
+        return (await caches.match('/index.html')) || (await caches.match('/'));
       })
     );
     return;

@@ -13,6 +13,7 @@ import {
   Info,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext";
+import { safeCopyToClipboard } from "../../utils/safeBrowser";
 
 interface SimulationSummary {
   evPercent: number;
@@ -43,10 +44,16 @@ export const MonteCarloSimulatorTool: React.FC = () => {
 
   // Deterministic / Client-Side Monte Carlo Execution
   const summary: SimulationSummary = useMemo(() => {
-    const p = Math.max(0.01, Math.min(0.99, successProbability / 100));
+    const safeSims = Math.max(10, Math.min(5000, isNaN(numSimulations) ? 1000 : numSimulations));
+    const safeTrials = Math.max(5, Math.min(500, isNaN(numTrials) ? 100 : numTrials));
+    const safeInitial = Math.max(10, isNaN(initialCapital) ? 1000 : initialCapital);
+    const safePayoff = isNaN(payoffMultiple) || payoffMultiple <= 1 ? 1.95 : payoffMultiple;
+    const safeAlloc = isNaN(allocationPercent) ? 3 : Math.max(0.1, Math.min(100, allocationPercent));
+
+    const p = Math.max(0.01, Math.min(0.99, (isNaN(successProbability) ? 55 : successProbability) / 100));
     const q = 1 - p;
-    const b = Math.max(0.05, payoffMultiple - 1); // net payoff ratio
-    const ev = (p * payoffMultiple - 1) * 100; // Expected Value %
+    const b = Math.max(0.05, safePayoff - 1); // net payoff ratio
+    const ev = (p * safePayoff - 1) * 100; // Expected Value %
 
     // Kelly Criterion formula: f* = (b*p - q) / b
     const rawKelly = (b * p - q) / b;
@@ -58,11 +65,11 @@ export const MonteCarloSimulatorTool: React.FC = () => {
     let maxDrawdownTotal = 0;
     let maxOverallLosingStreak = 0;
 
-    const sampleStride = Math.max(1, Math.floor(numSimulations / 25));
+    const sampleStride = Math.max(1, Math.floor(safeSims / 25));
 
-    for (let sim = 0; sim < numSimulations; sim++) {
-      let capital = initialCapital;
-      let peak = initialCapital;
+    for (let sim = 0; sim < safeSims; sim++) {
+      let capital = safeInitial;
+      let peak = safeInitial;
       let worstDrawdownThisSim = 0;
       let currentLosingStreak = 0;
       let maxLosingStreakThisSim = 0;
@@ -154,9 +161,12 @@ Capital Depletion (Ruin) Risk: ${summary.ruinProbability}%
 Median Outcome (after ${numTrials} trials): ${summary.medianFinal.toLocaleString()} (Starting: ${initialCapital})
 Max Consecutive Drawdown Trials: ${summary.longestLosingStreak}
 Max Observed Drawdown: ${summary.worstDrawdownPercent}%`;
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    void safeCopyToClipboard(text).then((ok) => {
+      if (ok) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    });
   };
 
   const handleSendToChat = () => {
@@ -171,12 +181,15 @@ Max Observed Drawdown: ${summary.worstDrawdownPercent}%`;
 
 Explain in ${language === "om" ? "Afaan Oromoo" : "English"} how statistical variance, sequence risk, and drawdown protection apply to disciplined decision-making.`;
 
-    createConversation("Monte Carlo Risk Analysis");
-    addMessageToActiveConversation({
-      role: "user",
-      content: prompt,
-      mode: "agency-loop",
-    });
+    const convId = createConversation("Monte Carlo Risk Analysis");
+    addMessageToActiveConversation(
+      {
+        role: "user",
+        content: prompt,
+        mode: "agency-loop",
+      },
+      convId
+    );
     setActiveTab("chat");
   };
 

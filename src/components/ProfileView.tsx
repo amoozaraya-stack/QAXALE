@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   User,
   Award,
@@ -10,8 +10,6 @@ import {
   Sparkles,
   ShieldCheck,
   CheckCircle2,
-  ExternalLink,
-  ChevronRight,
   Download,
   Smartphone,
   Zap,
@@ -20,11 +18,20 @@ import {
   Brain,
   LogIn,
   LogOut,
-  Fingerprint,
+  Lock,
+  Gauge,
+  RefreshCw,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { TECH_DICTIONARY } from "../data/dictionaryData";
 import { MemoryInspectorModal } from "./MemoryInspectorModal";
+import {
+  fetchUsageSummary,
+  fetchAdminOverview,
+  downloadAdminSourceZip,
+  UsageMeResponse,
+  AdminOverviewResponse,
+} from "../services/api";
 
 export const ProfileView: React.FC = () => {
   const {
@@ -49,12 +56,64 @@ export const ProfileView: React.FC = () => {
   } = useApp();
 
   const [showMemoryModal, setShowMemoryModal] = useState(false);
+  const [usageSummary, setUsageSummary] = useState<UsageMeResponse | null>(null);
+  const [adminOverview, setAdminOverview] = useState<AdminOverviewResponse | null>(null);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [zipFeedback, setZipFeedback] = useState<string | null>(null);
 
   const bookmarkedItems = TECH_DICTIONARY.filter((t) =>
     progress.bookmarkedTerms.includes(t.id)
   );
 
   const isOm = language === "om";
+
+  const refreshUsage = async () => {
+    const res = await fetchUsageSummary();
+    if (res) {
+      setUsageSummary(res);
+      if (!res.isAdmin) {
+        setAdminOverview(null);
+      }
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    fetchUsageSummary().then((res) => {
+      if (active && res) {
+        setUsageSummary(res);
+        if (!res.isAdmin) {
+          setAdminOverview(null);
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.uid, currentUser?.isAnonymous]);
+
+  const handleLoadAdminOverview = async () => {
+    setAdminLoading(true);
+    const data = await fetchAdminOverview();
+    if (data) {
+      setAdminOverview(data);
+    }
+    setAdminLoading(false);
+  };
+
+  const handleDownloadArchive = async () => {
+    setZipFeedback(null);
+    const res = await downloadAdminSourceZip();
+    if (!res.ok) {
+      setZipFeedback(res.error || (isOm ? "Buufachuun hin milkoofne." : "Archive export unavailable."));
+    } else {
+      setZipFeedback(isOm ? "Kuusaan koodii buufameera." : "Source archive downloaded.");
+    }
+  };
+
+  const dailyUsed = usageSummary?.usage?.dailyAiUsed ?? 0;
+  const dailyLimit = usageSummary?.usage?.dailyAiLimit ?? (currentUser && !currentUser.isAnonymous ? 250 : 60);
+  const usagePct = Math.min(100, Math.round((dailyUsed / Math.max(1, dailyLimit)) * 100));
 
   return (
     <div className="space-y-4 pb-24 animate-in fade-in duration-300">
@@ -154,7 +213,132 @@ export const ProfileView: React.FC = () => {
             </span>
           </div>
         </div>
+
+        {/* Account Verification Tier & Daily AI Usage Quota */}
+        <div className="mt-3.5 pt-3 border-t border-slate-800/80 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <div className="flex items-center gap-1.5 text-slate-300 font-medium">
+              <Gauge className="w-3.5 h-3.5 text-amber-400" />
+              <span>{isOm ? "Daangaa Itti-fayyadama AI Guyyaa" : "Daily AI Allowance"}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                  usageSummary?.authenticated
+                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                    : "bg-slate-800 text-slate-300 border-slate-700"
+                }`}
+              >
+                {usageSummary?.isAdmin
+                  ? "Admin"
+                  : usageSummary?.authenticated
+                  ? isOm
+                    ? "Mirkanaa'e"
+                    : "Verified"
+                  : isOm
+                  ? "Keessummaa"
+                  : "Guest Tier"}
+              </span>
+              <button
+                onClick={refreshUsage}
+                className="text-slate-400 hover:text-amber-400 transition-colors"
+                title={isOm ? "Haaromsi" : "Refresh allowance"}
+              >
+                <RefreshCw className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+
+          <div className="w-full h-2 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
+            <div
+              className={`h-full transition-all duration-300 ${
+                usagePct >= 90 ? "bg-rose-500" : usagePct >= 70 ? "bg-amber-400" : "bg-emerald-400"
+              }`}
+              style={{ width: `${usagePct}%` }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <span>
+              <strong className="text-slate-200">{dailyUsed}</strong> / {dailyLimit}{" "}
+              {isOm ? "gaaffii har'aa" : "requests today"}
+            </span>
+            {!usageSummary?.authenticated && (
+              <button
+                onClick={() => setShowAuthModal(true)}
+                className="text-amber-400 hover:underline font-semibold"
+              >
+                {isOm ? "250/guyyaa argachuuf seeni →" : "Sign in for 250/day →"}
+              </button>
+            )}
+          </div>
+        </div>
       </div>
+
+      {/* Admin-Only Governance & Platform Security Card */}
+      {usageSummary?.isAdmin && (
+        <div className="bg-slate-900 border border-amber-500/40 rounded-2xl p-4 space-y-3 shadow-lg">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+              <Lock className="w-4 h-4 text-amber-400" />
+              <span>{isOm ? "Bulchiinsa fi Nageenya QAXALE" : "Admin Governance & Security"}</span>
+            </h3>
+            <span className="text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+              Verified Admin
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={handleLoadAdminOverview}
+              disabled={adminLoading}
+              className="flex-1 min-w-[140px] py-2 px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{adminLoading ? "Loading..." : isOm ? "Haala Sirnaa Ilaali" : "Inspect Governance"}</span>
+            </button>
+
+            <button
+              onClick={handleDownloadArchive}
+              className="py-2 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-all"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{isOm ? "Koodii (.zip)" : "Export Source"}</span>
+            </button>
+          </div>
+
+          {zipFeedback && (
+            <p className="text-[11px] text-amber-300 bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-800">
+              {zipFeedback}
+            </p>
+          )}
+
+          {adminOverview && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs">
+              <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">Active Actors</span>
+                <span className="font-mono font-bold text-white">{adminOverview.usage.activeActors}</span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">Daily AI Calls</span>
+                <span className="font-mono font-bold text-amber-400">{adminOverview.usage.totalDailyAiRequests}</span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">Available Models</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  {adminOverview.models.filter((m) => m.available).length}/{adminOverview.models.length}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-[10px] text-slate-500 uppercase block">VM & SSRF Guard</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  {adminOverview.securityPosture.sandboxIsolated && adminOverview.securityPosture.ssrfDnsGuard ? "Enforced" : "Check"}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Cognitive Memory & Personalization Profile */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
@@ -170,15 +354,19 @@ export const ProfileView: React.FC = () => {
 
         <p className="text-xs text-slate-300">
           {language === "om"
-            ? "QAXALE sadarkaa beekumsaa kee, daangaa eegumsa qabeenyaa (Half-Kelly), fi ragaalee si irratti qabate fayyadamee deebii siif kenne madaala."
-            : "QAXALE uses your knowledge level, Half-Kelly risk bounds, and remembered traits to hyper-personalize explanations."}
+            ? "QAXALE sadarkaa beekumsaa kee, akkaataa yaadaa filattu, fi ragaalee si irratti qabate fayyadamee deebii siif kenne madaala."
+            : "QAXALE uses your knowledge level, preferred reasoning style, and remembered context to personalize explanations."}
         </p>
 
         <div className="grid grid-cols-3 gap-2 text-xs">
           <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
-            <span className="text-[10px] text-slate-500 uppercase block font-medium">Risk Policy</span>
-            <span className="font-mono font-bold text-emerald-400 text-xs capitalize">{userMemory.riskTolerance}</span>
-            <span className="text-[10px] text-slate-400 block font-mono">Cap: {userMemory.bankrollLimitPct}%</span>
+            <span className="text-[10px] text-slate-500 uppercase block font-medium">Style</span>
+            <span className="font-mono font-bold text-emerald-400 text-xs capitalize">
+              {userMemory.preferredTone.split("-")[0]}
+            </span>
+            <span className="text-[10px] text-slate-400 block capitalize">
+              {userMemory.knowledgeLevel}
+            </span>
           </div>
 
           <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">

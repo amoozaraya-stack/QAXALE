@@ -32,6 +32,7 @@ import {
   clearTelemetryHistory,
   testRawEndpoint,
 } from "../services/api";
+import { safeCopyToClipboard } from "../utils/safeBrowser";
 
 export const DataFlowInspectorModal: React.FC = () => {
   const {
@@ -93,9 +94,12 @@ export const DataFlowInspectorModal: React.FC = () => {
   if (!showDataFlowModal) return null;
 
   const copyToClipboard = (text: string, label: string) => {
-    navigator.clipboard?.writeText(text);
-    setCopiedText(label);
-    setTimeout(() => setCopiedText(null), 2000);
+    void safeCopyToClipboard(text).then((ok) => {
+      if (ok) {
+        setCopiedText(label);
+        setTimeout(() => setCopiedText(null), 2000);
+      }
+    });
   };
 
   const handleRunSandboxTest = async () => {

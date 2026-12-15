@@ -10,10 +10,12 @@ import {
   Info,
   History,
   CornerDownRight,
+  AlertCircle,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { AppLanguage } from "../types";
 import { translateText, TranslateApiResponse } from "../services/api";
+import { safeCopyToClipboard } from "../utils/safeBrowser";
 
 export const TranslateView: React.FC = () => {
   const {
@@ -27,6 +29,7 @@ export const TranslateView: React.FC = () => {
   const [targetLang, setTargetLang] = useState<AppLanguage>("om");
   const [inputText, setInputText] = useState("");
   const [translationResult, setTranslationResult] = useState<TranslateApiResponse | null>(null);
+  const [translateError, setTranslateError] = useState<string | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -69,11 +72,21 @@ export const TranslateView: React.FC = () => {
 
     setIsTranslating(true);
     setTranslationResult(null);
+    setTranslateError(null);
 
     try {
       const res = await translateText(text, sourceLang, targetLang);
-      setTranslationResult(res);
+      if (!res || res.success === false) {
+        setTranslateError(
+          res?.culturalOrGrammarNotes ||
+            (language === "om"
+              ? "Hiikuun hin danda'amne. Interneetii keessan mirkaneeffadhaatii irra deebi'aa yaalaa."
+              : "Translation unavailable right now. Please check your connection and retry.")
+        );
+        return;
+      }
 
+      setTranslationResult(res);
       addTranslationToHistory({
         sourceText: text,
         translatedText: res.translatedText,
@@ -82,17 +95,21 @@ export const TranslateView: React.FC = () => {
         keyVocabulary: res.keyVocabulary,
         culturalOrGrammarNotes: res.culturalOrGrammarNotes,
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setTranslateError(err?.message || "Translation failed.");
     } finally {
       setIsTranslating(false);
     }
   };
 
   const handleCopyResult = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    void safeCopyToClipboard(text).then((ok) => {
+      if (ok) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    });
   };
 
   const handleSelectSample = (sample: typeof samplePhrases[0]) => {
@@ -190,6 +207,22 @@ export const TranslateView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {translateError && (
+        <div className="p-3 rounded-2xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="truncate">{translateError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleTranslate()}
+            className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0"
+          >
+            {language === "om" ? "Irra deebi'i" : "Retry"}
+          </button>
+        </div>
+      )}
 
       {/* Output / Result Box */}
       {translationResult && (

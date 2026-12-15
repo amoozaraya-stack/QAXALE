@@ -25,6 +25,7 @@ import {
   Cloud,
   TrendingUp,
   ShieldAlert,
+  Upload,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import {
@@ -38,6 +39,7 @@ import {
   DocumentAnalysisResult,
   MathProbabilityResult,
 } from "../services/api";
+import { safeCopyToClipboard, sanitizeSvgMarkup } from "../utils/safeBrowser";
 import { GoogleGroundingTool } from "./tools/GoogleGroundingTool";
 import { ConnectorsTool } from "./tools/ConnectorsTool";
 import { SystemDiagnosticsTool } from "./tools/SystemDiagnosticsTool";
@@ -69,23 +71,27 @@ export const ToolsView: React.FC = () => {
   const [researchDepth, setResearchDepth] = useState<"standard" | "comprehensive">("comprehensive");
   const [researchLoading, setResearchLoading] = useState(false);
   const [researchResult, setResearchResult] = useState<DeepResearchResult | null>(null);
+  const [researchError, setResearchError] = useState<string | null>(null);
 
   // Diagram State
   const [diagramPrompt, setDiagramPrompt] = useState("");
   const [diagramType, setDiagramType] = useState("architecture");
   const [diagramLoading, setDiagramLoading] = useState(false);
   const [diagramResult, setDiagramResult] = useState<DiagramResult | null>(null);
+  const [diagramError, setDiagramError] = useState<string | null>(null);
 
   // Document State
   const [docText, setDocText] = useState("");
   const [docName, setDocName] = useState("Document.txt");
   const [docLoading, setDocLoading] = useState(false);
   const [docResult, setDocResult] = useState<DocumentAnalysisResult | null>(null);
+  const [docError, setDocError] = useState<string | null>(null);
 
   // Math State
   const [mathProblem, setMathProblem] = useState("");
   const [mathLoading, setMathLoading] = useState(false);
   const [mathResult, setMathResult] = useState<MathProbabilityResult | null>(null);
+  const [mathError, setMathError] = useState<string | null>(null);
 
   // Voice State
   const [voiceText, setVoiceText] = useState("");
@@ -95,19 +101,60 @@ export const ToolsView: React.FC = () => {
   const [copiedSection, setCopiedSection] = useState<string | null>(null);
 
   const handleCopy = (text: string, sectionId: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedSection(sectionId);
-    setTimeout(() => setCopiedSection(null), 2000);
+    void safeCopyToClipboard(text).then((ok) => {
+      if (ok) {
+        setCopiedSection(sectionId);
+        setTimeout(() => setCopiedSection(null), 2000);
+      }
+    });
   };
 
   const handleSendToChat = (text: string, title: string) => {
     const convId = createConversation(title.slice(0, 28));
-    addMessageToActiveConversation({
-      role: "assistant",
-      content: text,
-      mode: "agency-loop",
-    });
+    addMessageToActiveConversation(
+      {
+        role: "assistant",
+        content: text,
+        mode: "agency-loop",
+      },
+      convId
+    );
     setActiveTab("chat");
+  };
+
+  const handleDocFileUpload = (file: File | null) => {
+    if (!file) return;
+    setDocError(null);
+    const MAX_DOC_BYTES = 500 * 1024;
+    if (file.size > MAX_DOC_BYTES) {
+      setDocError(
+        language === "om"
+          ? `Faayilli "${file.name}" daangaa 500 KB caaleera.`
+          : `"${file.name}" exceeds the 500 KB text analysis limit.`
+      );
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => {
+      setDocError(
+        language === "om"
+          ? `Faayila "${file.name}" dubbisuun hin danda'amne.`
+          : `Could not read "${file.name}".`
+      );
+    };
+    reader.onload = (ev) => {
+      const content = typeof ev.target?.result === "string" ? ev.target.result : "";
+      if (!content.trim()) {
+        setDocError(
+          language === "om" ? "Faayilli kun barruu qulqulluu hin qabu." : "Selected file contains no readable text."
+        );
+        return;
+      }
+      setDocName(file.name.slice(0, 80));
+      setDocText(content.slice(0, 30000));
+    };
+    reader.readAsText(file);
   };
 
   // Execution Handlers
@@ -116,10 +163,21 @@ export const ToolsView: React.FC = () => {
     if (!researchTopic.trim() || researchLoading) return;
     setResearchLoading(true);
     setResearchResult(null);
+    setResearchError(null);
 
-    const res = await performDeepResearch(researchTopic, language, researchDepth);
-    setResearchResult(res);
-    setResearchLoading(false);
+    try {
+      const res = await performDeepResearch(researchTopic, language, researchDepth);
+      if (!res.success) {
+        setResearchError(res.executiveSummary || "Deep research request failed.");
+      } else {
+        setResearchResult(res);
+      }
+    } catch (err: any) {
+      console.error("[QAXALE Tools] Deep research failed:", err);
+      setResearchError(err?.message || "Deep research failed. Please try again.");
+    } finally {
+      setResearchLoading(false);
+    }
   };
 
   const handleExecuteDiagram = async (e?: React.FormEvent) => {
@@ -127,10 +185,21 @@ export const ToolsView: React.FC = () => {
     if (!diagramPrompt.trim() || diagramLoading) return;
     setDiagramLoading(true);
     setDiagramResult(null);
+    setDiagramError(null);
 
-    const res = await generateDiagram(diagramPrompt, diagramType, language);
-    setDiagramResult(res);
-    setDiagramLoading(false);
+    try {
+      const res = await generateDiagram(diagramPrompt, diagramType, language);
+      if (!res.success) {
+        setDiagramError(res.description || "Failed to generate diagram.");
+      } else {
+        setDiagramResult(res);
+      }
+    } catch (err: any) {
+      console.error("[QAXALE Tools] Diagram generation failed:", err);
+      setDiagramError(err?.message || "Failed to generate diagram.");
+    } finally {
+      setDiagramLoading(false);
+    }
   };
 
   const handleExecuteDocAnalysis = async (e?: React.FormEvent) => {
@@ -138,10 +207,21 @@ export const ToolsView: React.FC = () => {
     if (!docText.trim() || docLoading) return;
     setDocLoading(true);
     setDocResult(null);
+    setDocError(null);
 
-    const res = await analyzeDocument(docText, docName, language);
-    setDocResult(res);
-    setDocLoading(false);
+    try {
+      const res = await analyzeDocument(docText, docName, language);
+      if (!res.success) {
+        setDocError(res.summary || "Document analysis failed.");
+      } else {
+        setDocResult(res);
+      }
+    } catch (err: any) {
+      console.error("[QAXALE Tools] Document analysis failed:", err);
+      setDocError(err?.message || "Document analysis failed.");
+    } finally {
+      setDocLoading(false);
+    }
   };
 
   const handleExecuteMath = async (e?: React.FormEvent) => {
@@ -149,10 +229,21 @@ export const ToolsView: React.FC = () => {
     if (!mathProblem.trim() || mathLoading) return;
     setMathLoading(true);
     setMathResult(null);
+    setMathError(null);
 
-    const res = await solveMathProbability(mathProblem, language);
-    setMathResult(res);
-    setMathLoading(false);
+    try {
+      const res = await solveMathProbability(mathProblem, language);
+      if (!res.success) {
+        setMathError(res.finalAnswer || "Unable to solve problem.");
+      } else {
+        setMathResult(res);
+      }
+    } catch (err: any) {
+      console.error("[QAXALE Tools] Math solver failed:", err);
+      setMathError(err?.message || "Unable to solve problem.");
+    } finally {
+      setMathLoading(false);
+    }
   };
 
   const handleSpeak = (textToSpeak: string) => {
@@ -165,7 +256,7 @@ export const ToolsView: React.FC = () => {
     {
       id: "autonomous" as ActiveTool,
       label: { om: "Otoonoomasii AI (V3)", en: "Autonomous Agent (V3)" },
-      desc: { om: "Adeemsa of-danda'aa, Monte Carlo & qorannoo bu'uuraa", en: "Full self-directed multi-step reasoning & execution" },
+      desc: { om: "Adeemsa of-danda'aa, qorannoo fi xiinxala bu'uuraa", en: "Full self-directed multi-step reasoning & execution" },
       icon: Cpu,
       color: "text-amber-400 border-amber-500/30 bg-amber-500/10",
       badge: "FLAGSHIP",
@@ -178,47 +269,11 @@ export const ToolsView: React.FC = () => {
       color: "text-emerald-400 border-emerald-500/30 bg-emerald-500/10",
     },
     {
-      id: "odds" as ActiveTool,
-      label: { om: "Shallaggii Carraa & Odds", en: "Odds & Probability Model" },
-      desc: { om: "EV, Half-Kelly, Jijjiirraa & Gabaa", en: "EV, Half-Kelly & Markets Guide" },
-      icon: Calculator,
-      color: "text-amber-400 border-amber-500/30 bg-amber-500/10",
-      badge: "NEW",
-    },
-    {
-      id: "montecarlo" as ActiveTool,
-      label: { om: "Simuleeshinii Monte Carlo", en: "Monte Carlo Risk Engine" },
-      desc: { om: "Shallaggii herregaa 10,000 & Seera Kelly", en: "10,000 deterministic trials & risk modeling" },
-      icon: TrendingUp,
-      color: "text-violet-400 border-violet-500/30 bg-violet-500/10",
-    },
-    {
-      id: "guardrail" as ActiveTool,
-      label: { om: "Saayinsii Balaa & Murtoo", en: "Decision Bias & Risk Guardrail" },
-      desc: { om: "Balaa kasaaraa duukaa bu'uu fi of-eeggannoo", en: "Cognitive bias, sunk-cost trap & limits" },
-      icon: ShieldAlert,
-      color: "text-rose-400 border-rose-500/30 bg-rose-500/10",
-    },
-    {
-      id: "connectors" as ActiveTool,
-      label: { om: "Connectors & Google Docs", en: "Connectors & Exporter" },
-      desc: { om: "Google Docs, Webhooks & Cloud Sync", en: "Export packages, APIs & Firestore" },
-      icon: Link2,
-      color: "text-cyan-400 border-cyan-500/30 bg-cyan-500/10",
-    },
-    {
       id: "research" as ActiveTool,
       label: { om: "Qorannoo Gad-fagoo", en: "Deep Research" },
       desc: { om: "Xiinxala bu'uuraa fi karoora tarkaanfii", en: "First-principles research & action roadmap" },
       icon: Compass,
       color: "text-amber-400 border-amber-500/30 bg-amber-500/10",
-    },
-    {
-      id: "diagram" as ActiveTool,
-      label: { om: "Caasaa & Fakkii", en: "Visual Diagrams" },
-      desc: { om: "SVG & Caasaa sirnaa uumuu", en: "Generate architecture charts & flowcharts" },
-      icon: Workflow,
-      color: "text-blue-400 border-blue-500/30 bg-blue-500/10",
     },
     {
       id: "document" as ActiveTool,
@@ -228,11 +283,32 @@ export const ToolsView: React.FC = () => {
       color: "text-emerald-400 border-emerald-500/30 bg-emerald-500/10",
     },
     {
+      id: "diagram" as ActiveTool,
+      label: { om: "Caasaa & Fakkii", en: "Visual Diagrams" },
+      desc: { om: "SVG & Caasaa sirnaa uumuu", en: "Generate architecture charts & flowcharts" },
+      icon: Workflow,
+      color: "text-blue-400 border-blue-500/30 bg-blue-500/10",
+    },
+    {
       id: "math" as ActiveTool,
-      label: { om: "Herrega & Carraa", en: "Math & Odds Solver" },
-      desc: { om: "Herrega carraa fi shallaggii EV", en: "Probability, EV, and mathematical proofs" },
+      label: { om: "Herrega & Loogikii", en: "Math & Logic Solver" },
+      desc: { om: "Herrega, istaatistiksii fi mirkaneessa", en: "Mathematics, statistics, and step-by-step proofs" },
       icon: Calculator,
       color: "text-purple-400 border-purple-500/30 bg-purple-500/10",
+    },
+    {
+      id: "connectors" as ActiveTool,
+      label: { om: "Connectors & Google Docs", en: "Connectors & Exporter" },
+      desc: { om: "Google Docs, Webhooks & Cloud Sync", en: "Export packages, APIs & Firestore" },
+      icon: Link2,
+      color: "text-cyan-400 border-cyan-500/30 bg-cyan-500/10",
+    },
+    {
+      id: "voice" as ActiveTool,
+      label: { om: "Sagalee & Dubbii", en: "Voice & Speech" },
+      desc: { om: "Sagaleen dubbisuu fi sagaleessuu", en: "Bilingual neural speech & pronunciation" },
+      icon: Volume2,
+      color: "text-rose-400 border-rose-500/30 bg-rose-500/10",
     },
     {
       id: "diagnostics" as ActiveTool,
@@ -242,11 +318,25 @@ export const ToolsView: React.FC = () => {
       color: "text-sky-400 border-sky-500/30 bg-sky-500/10",
     },
     {
-      id: "voice" as ActiveTool,
-      label: { om: "Sagalee & Dubbii", en: "Voice & Speech" },
-      desc: { om: "Sagaleen dubbisuu fi sagaleessuu", en: "Bilingual neural speech & pronunciation" },
-      icon: Volume2,
+      id: "montecarlo" as ActiveTool,
+      label: { om: "Monte Carlo (Filannoo)", en: "Monte Carlo Simulator" },
+      desc: { om: "Siimuleeshinii lakkoofsaa & saayinsii murtoo", en: "Optional 10,000-trial stochastic modeling" },
+      icon: TrendingUp,
+      color: "text-violet-400 border-violet-500/30 bg-violet-500/10",
+    },
+    {
+      id: "guardrail" as ActiveTool,
+      label: { om: "Saayinsii Balaa (Filannoo)", en: "Decision Guardrail" },
+      desc: { om: "Barnoota itti-gaafatamummaa & daangaa", en: "Optional cognitive bias & safety education" },
+      icon: ShieldAlert,
       color: "text-rose-400 border-rose-500/30 bg-rose-500/10",
+    },
+    {
+      id: "odds" as ActiveTool,
+      label: { om: "Carraa & Odds (Filannoo)", en: "Odds Education (Optional)" },
+      desc: { om: "Barnoota herrega carraa & jechoota gabaa", en: "Optional odds & implied probability education" },
+      icon: Calculator,
+      color: "text-amber-400 border-amber-500/30 bg-amber-500/10",
     },
   ];
 
@@ -266,8 +356,8 @@ export const ToolsView: React.FC = () => {
         </h2>
         <p className="text-xs text-slate-400 mt-1 leading-relaxed">
           {language === "om"
-            ? "Qorannoo gad-fagoo, fakkii caasaa, herrega carraa, xiinxala galmee fi sagalee meeshaa tokkoon raawwadhaa."
-            : "Execute deep research, create architecture diagrams, solve mathematical odds, and analyze documents."}
+            ? "Qorannoo gad-fagoo, fakkii caasaa, herrega fi loogikii, xiinxala galmee fi sagalee meeshaa tokkoon raawwadhaa."
+            : "Execute deep research, create architecture diagrams, solve math & logic, and analyze documents."}
         </p>
       </div>
 
@@ -410,6 +500,22 @@ export const ToolsView: React.FC = () => {
                 )}
               </button>
             </form>
+
+            {researchError && (
+              <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span className="truncate">{researchError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleExecuteResearch()}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0"
+                >
+                  {language === "om" ? "Irra deebi'i" : "Retry"}
+                </button>
+              </div>
+            )}
 
             {/* Research Results */}
             {researchResult && (
@@ -582,6 +688,22 @@ export const ToolsView: React.FC = () => {
               </button>
             </form>
 
+            {diagramError && (
+              <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span className="truncate">{diagramError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleExecuteDiagram()}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0"
+                >
+                  {language === "om" ? "Irra deebi'i" : "Retry"}
+                </button>
+              </div>
+            )}
+
             {diagramResult && (
               <div className="space-y-3 pt-2 animate-in fade-in duration-200">
                 <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 flex items-center justify-between">
@@ -602,15 +724,19 @@ export const ToolsView: React.FC = () => {
                   </button>
                 </div>
 
-                {/* SVG Live Graphic Render */}
-                {diagramResult.svgSnippet && (
-                  <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 overflow-x-auto flex justify-center">
-                    <div
-                      className="w-full max-w-lg"
-                      dangerouslySetInnerHTML={{ __html: diagramResult.svgSnippet }}
-                    />
-                  </div>
-                )}
+                {/* SVG Live Graphic Render (sanitized) */}
+                {(() => {
+                  const safeSvg = diagramResult.svgSnippet ? sanitizeSvgMarkup(diagramResult.svgSnippet) : "";
+                  if (!safeSvg) return null;
+                  return (
+                    <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 overflow-x-auto flex justify-center">
+                      <div
+                        className="w-full max-w-lg"
+                        dangerouslySetInnerHTML={{ __html: safeSvg }}
+                      />
+                    </div>
+                  );
+                })()}
 
                 {/* Structured Node Breakdown */}
                 {diagramResult.nodes && diagramResult.nodes.length > 0 && (
@@ -644,20 +770,35 @@ export const ToolsView: React.FC = () => {
         {/* 3. DOCUMENT INTELLIGENCE TOOL */}
         {activeTool === "document" && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <FileText className="w-4 h-4 text-emerald-400" />
                 <h3 className="text-sm font-bold text-white">
                   {language === "om" ? "Xiinxala Galmee & Barreeffamaa" : "Document & Text Intelligence"}
                 </h3>
               </div>
-              <input
-                type="text"
-                value={docName}
-                onChange={(e) => setDocName(e.target.value)}
-                placeholder="File name"
-                className="bg-slate-950 border border-slate-800 text-slate-300 text-[10px] rounded-lg px-2 py-1 max-w-[120px]"
-              />
+              <div className="flex items-center gap-1.5">
+                <label className="px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[10px] text-emerald-300 font-semibold cursor-pointer flex items-center gap-1">
+                  <Upload className="w-3 h-3" />
+                  <span>{language === "om" ? "Faayila Fe'i" : "Upload"}</span>
+                  <input
+                    type="file"
+                    accept=".txt,.md,.json,.csv,.ts,.js,.py,.log"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleDocFileUpload(e.target.files?.[0] || null);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <input
+                  type="text"
+                  value={docName}
+                  onChange={(e) => setDocName(e.target.value)}
+                  placeholder="File name"
+                  className="bg-slate-950 border border-slate-800 text-slate-300 text-[10px] rounded-lg px-2 py-1 max-w-[110px]"
+                />
+              </div>
             </div>
 
             <form onSubmit={handleExecuteDocAnalysis} className="space-y-2">
@@ -690,6 +831,22 @@ export const ToolsView: React.FC = () => {
                 )}
               </button>
             </form>
+
+            {docError && (
+              <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span className="truncate">{docError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleExecuteDocAnalysis()}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0"
+                >
+                  {language === "om" ? "Irra deebi'i" : "Retry"}
+                </button>
+              </div>
+            )}
 
             {docResult && (
               <div className="space-y-3 pt-2 animate-in fade-in duration-200">
@@ -753,14 +910,14 @@ export const ToolsView: React.FC = () => {
           </div>
         )}
 
-        {/* 4. MATH & PROBABILITY SOLVER */}
+        {/* 4. MATH & LOGIC SOLVER */}
         {activeTool === "math" && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Calculator className="w-4 h-4 text-purple-400" />
                 <h3 className="text-sm font-bold text-white">
-                  {language === "om" ? "Herrega & Shallaggii Carraa (+EV)" : "Mathematical & Probability Engine"}
+                  {language === "om" ? "Herrega, Istaatistiksii & Loogikii" : "Mathematical, Statistics & Logic Solver"}
                 </h3>
               </div>
             </div>
@@ -768,9 +925,9 @@ export const ToolsView: React.FC = () => {
             {/* Quick Math Starters */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
               {[
-                "Calculate EV for Decimal Odds 2.40 with 45% probability",
-                "Implied probability of 1.75 decimal odds",
-                "Poisson goal probability for 1.8 xG vs 1.2 xG",
+                "Solve quadratic equation 2x² - 5x + 2 = 0 step by step",
+                "Explain Bayes' theorem with P(A)=0.1, P(B|A)=0.8, P(B)=0.2",
+                "Calculate compound growth for 10,000 at 8% annually over 5 years",
               ].map((starter, i) => (
                 <button
                   key={i}
@@ -790,8 +947,8 @@ export const ToolsView: React.FC = () => {
                 onChange={(e) => setMathProblem(e.target.value)}
                 placeholder={
                   language === "om"
-                    ? "Gaaffii herregaa ykn carraa galchaa (fkn: Expected Value, Decimal Odds, Probability)..."
-                    : "Enter formula or odds problem (e.g. Expected Value of 2.10 odds with 52% probability)..."
+                    ? "Gaaffii herregaa, aljebraa, istaatistiksii ykn loogikii galchaa..."
+                    : "Enter a math, algebra, statistics, or probability problem..."
                 }
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-500 transition-colors"
               />
@@ -803,16 +960,32 @@ export const ToolsView: React.FC = () => {
                 {mathLoading ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>{language === "om" ? "Shallaggiin Raawwatamaa Jira..." : "Solving Probability Models..."}</span>
+                    <span>{language === "om" ? "Shallaggiin Raawwatamaa Jira..." : "Solving Step-by-Step..."}</span>
                   </>
                 ) : (
                   <>
                     <Calculator className="w-4 h-4" />
-                    <span>{language === "om" ? "Herrega & Carraa Shallagi" : "Solve Math & Probability"}</span>
+                    <span>{language === "om" ? "Herrega & Loogikii Shallagi" : "Solve Step-by-Step"}</span>
                   </>
                 )}
               </button>
             </form>
+
+            {mathError && (
+              <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span className="truncate">{mathError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleExecuteMath()}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0"
+                >
+                  {language === "om" ? "Irra deebi'i" : "Retry"}
+                </button>
+              </div>
+            )}
 
             {mathResult && (
               <div className="space-y-3 pt-2 animate-in fade-in duration-200">

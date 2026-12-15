@@ -11,15 +11,18 @@ import {
   Layers,
   Send,
   RefreshCw,
+  AlertCircle,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext";
 import { performGoogleSearchGrounding, GoogleGroundingResult } from "../../services/api";
+import { safeCopyToClipboard } from "../../utils/safeBrowser";
 
 export const GoogleGroundingTool: React.FC = () => {
   const { language, setActiveTab, createConversation, addMessageToActiveConversation } = useApp();
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<GoogleGroundingResult | null>(null);
+  const [groundingError, setGroundingError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const handleSearch = async (e?: React.FormEvent) => {
@@ -27,32 +30,49 @@ export const GoogleGroundingTool: React.FC = () => {
     if (!query.trim() || loading) return;
     setLoading(true);
     setResult(null);
+    setGroundingError(null);
 
-    const res = await performGoogleSearchGrounding(query, language);
-    setResult(res);
-    setLoading(false);
+    try {
+      const res = await performGoogleSearchGrounding(query, language);
+      if (!res.success) {
+        setGroundingError(res.text || "Google Search grounding unavailable right now.");
+      } else {
+        setResult(res);
+      }
+    } catch (err: any) {
+      console.error("[QAXALE] Google grounding search failed:", err);
+      setGroundingError(err?.message || "Google Search grounding failed.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    void safeCopyToClipboard(text).then((ok) => {
+      if (ok) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    });
   };
 
   const handleSendToChat = (text: string, title: string) => {
-    createConversation(title.slice(0, 28));
-    addMessageToActiveConversation({
-      role: "assistant",
-      content: text,
-      mode: "agency-loop",
-    });
+    const convId = createConversation(title.slice(0, 28));
+    addMessageToActiveConversation(
+      {
+        role: "assistant",
+        content: text,
+        mode: "agency-loop",
+      },
+      convId
+    );
     setActiveTab("chat");
   };
 
   const suggestedQueries = [
-    { om: "Odeeffannoo tapha kubbaa miilaa dhihoo kana", en: "Latest Champions League fixtures and form" },
     { om: "Dandeettii fi teeknolojii AI haarawa 2026", en: "Latest multimodal AI breakthroughs 2026" },
-    { om: "Garaagarummaa odds fi carraa (probability)", en: "How betting market margins impact probability" },
+    { om: "Barnoota saayinsii fi misooma teeknolojii Itoophiyaa keessatti", en: "Digital technology and education innovation in East Africa" },
+    { om: "Fayyadama Python fi Data Science jalqabaa", en: "Best practices for learning Python and data science" },
   ];
 
   return (
@@ -121,6 +141,22 @@ export const GoogleGroundingTool: React.FC = () => {
           )}
         </button>
       </form>
+
+      {groundingError && (
+        <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="truncate">{groundingError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSearch()}
+            className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0"
+          >
+            {language === "om" ? "Irra deebi'i" : "Retry"}
+          </button>
+        </div>
+      )}
 
       {/* Grounded Result Display */}
       {result && (

@@ -1,5 +1,122 @@
-import { AppLanguage, ChatMode, ResponseBrevity, HttpTelemetryEvent, UserMemoryProfile, ContextPackage } from "../types";
+import {
+  AppLanguage,
+  ChatMode,
+  ResponseBrevity,
+  HttpTelemetryEvent,
+  UserMemoryProfile,
+  ContextPackage,
+  ResponseRoutingMode,
+  SituationalAssessment,
+  ConceptualAnalysis,
+  PerformanceSummary,
+  PerformanceMetricSample,
+  ReadinessReport,
+  SpecialistReadinessStatus,
+} from "../types";
+import { performanceMonitor } from "./performanceMonitor";
+import { auth } from "./firebase";
+import {
+  reportOperationalClientError,
+  safeLocalStorageGet,
+  safeLocalStorageSet,
+} from "../utils/safeBrowser";
 export type { HttpTelemetryEvent };
+
+export class OfflineError extends Error {
+  constructor(message = "You appear to be offline. Please check your internet connection.") {
+    super(message);
+    this.name = "OfflineError";
+  }
+}
+
+export async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs: number = 30000
+): Promise<Response> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    throw new OfflineError();
+  }
+
+  const controller = new AbortController();
+  let didTimeout = false;
+  const externalSignal = init.signal;
+
+  const onExternalAbort = () => {
+    controller.abort();
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await fetch(input, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (err: any) {
+    if (didTimeout) {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+/**
+ * Returns Authorization header with the active Firebase ID token when signed in.
+ */
+export async function getAuthHeaders(): Promise<Record<string, string>> {
+  try {
+    const user = auth?.currentUser;
+    if (!user) return {};
+    const token = await user.getIdToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
+export interface ChatResponseResult {
+  reply: string;
+  fallback?: boolean;
+  quotaExhausted?: boolean;
+  quotaMessage?: string;
+  toolsInvoked?: string[];
+  routingMode?: ResponseRoutingMode;
+  modelUsed?: string;
+  totalLatencyMs?: number;
+  ttftMs?: number;
+  cacheHit?: boolean;
+  aborted?: boolean;
+  situationalAssessment?: SituationalAssessment;
+  conceptualAnalysis?: ConceptualAnalysis;
+}
+
+export interface StreamChatCallbacks {
+  onRouting?: (data: {
+    routingMode: ResponseRoutingMode;
+    modelCandidate?: string;
+    situationalAssessment?: SituationalAssessment;
+    conceptualAnalysis?: ConceptualAnalysis;
+    toolsInvoked?: string[];
+  }) => void;
+  onChunk?: (delta: string, accumulated: string) => void;
+}
 
 export interface TranslateApiResponse {
   translatedText: string;
@@ -66,6 +183,55 @@ function recordTelemetry(event: HttpTelemetryEvent) {
   });
 }
 
+function buildOfflineChatFallback(
+  messages: Array<{ role: "user" | "assistant"; content: string }>,
+  language: AppLanguage
+): ChatResponseResult {
+  const lastUserMessage = [...messages].reverse().find((m) => m.role === "user")?.content || "";
+  const isOm = language === "om";
+  const lastLower = lastUserMessage.toLowerCase();
+
+  let fallbackReply = "";
+  if (lastLower.includes("odds") || lastLower.includes("kelly") || lastLower.includes("bankroll")) {
+    fallbackReply = isOm
+      ? `### 🔍 QAXALE: Ibsa Bu'uuraa & Herrega Carraa (Offline Mode)
+**1. Maal Inni:** Herregni carraa (implied probability) bu'aa tilmaamame herregaan agarsiisa: \`Carraa (%) = (1 / Odds) × 100\`. Fakkeenyaaf, odds 2.00 jechuun carraan isaa 50% dha.
+**2. Maal Miti:** Odds yoomiyyuu mirkaneessa (guarantee) miti. Odds 1.20 illee carraa kufuu 16.7% qaba.
+**3. Qajeelfama:** Qabeenya jireenyaaf barbaachisu matumaa hin saaxilin.`
+      : `### 🔍 QAXALE: Odds & Probability Education (Offline Mode)
+**1. What It Is:** Implied probability is mathematically calculated via \`P (%) = (1 / Decimal Odds) * 100\` (e.g. 2.00 odds = 50% implied probability).
+**2. What It Is NOT:** Odds are not guarantees. Even at 1.20 odds, an empirical 16.7% failure risk exists.
+**3. Responsible Principle:** Never risk essential living capital or treat probability as certainty.`;
+  } else if (lastLower.includes("modernity") || lastLower.includes("ammayyummaa")) {
+    fallbackReply = isOm
+      ? `### 💡 QAXALE: Ammayyummaa (Modernity) — Walitti Dhufeenya Yaadotaa
+- **Yaada Ijoo:** Ammayyummaan (Modernity) jijjiirama caasaa hawaasaa, saayinsii, fi dhaabbilee seenaa keessatti uumame agarsiisa malee "yeroo dhiyoo ta'uu" qofa miti.
+- **Walitti Dhufeenya:** Yaada Enlightenment (sababa qabeessummaa), Industrialization (warshaalee fi teeknolojii), fi ijaarsa dhaabbilee ammayyaa wajjin kallattiin wal-qabata.
+- **Hubachiisa:** Yeroo ammaaf sararri live AI addaan citeera; ijaarsa yaadaa kanarraa itti fufuu dandeessu.`
+      : `### 💡 QAXALE: Modernity — Relational Conceptual Frame
+- **Core Idea:** Modernity denotes a structural transformation across knowledge, economy, and social institutions—not merely "being recent."
+- **Connected Concepts:** Tied directly to Enlightenment rationalism, industrialization, secular/constitutional governance, urbanization, and contemporary critiques of modernity.
+- **Note:** Live AI generation is temporarily unavailable; this overview is grounded in local conceptual mapping.`;
+  } else {
+    fallbackReply = isOm
+      ? `### 💡 QAXALE: Ibsa & Qorannoo
+Gaaffii keessan "${lastUserMessage.slice(0, 60)}" ilaalchisee:
+- **Yaada Bu'uuraa:** Qabxiilee ijoo, walitti dhufeenya yaadotaa fi ragaa qabatamaa adda baasuun barbaachisaadha.
+- **Ibsa Dabalataa:** 'Ibsa Taasisi' tuquun caasaa fi fakkeenya dabalataa argachuu dandeessu.`
+      : `### 💡 QAXALE: Conceptual Clarification
+Regarding "${lastUserMessage.slice(0, 60)}":
+- **First Principles:** Isolate verified evidence, map related concepts, and separate facts from estimates.
+- **Continuous Clarification:** Click 'Clarify & Demystify' or 'Detailed Description' to continue deconstructing without interruption.`;
+  }
+
+  return {
+    reply: fallbackReply,
+    fallback: true,
+    toolsInvoked: ["resilient_offline_mode"],
+    routingMode: "contextual",
+  };
+}
+
 export async function sendChatMessage(
   messages: Array<{ role: "user" | "assistant"; content: string }>,
   language: AppLanguage = "om",
@@ -74,8 +240,10 @@ export async function sendChatMessage(
   autonomous: boolean = true,
   userMemory?: UserMemoryProfile,
   conversationSummary?: string,
-  contextPackage?: ContextPackage
-): Promise<{ reply: string; fallback?: boolean; toolsInvoked?: string[] }> {
+  contextPackage?: ContextPackage,
+  userId?: string,
+  signal?: AbortSignal
+): Promise<ChatResponseResult> {
   const startTime = Date.now();
   const payload = {
     messages,
@@ -86,16 +254,24 @@ export async function sendChatMessage(
     userMemory,
     conversationSummary,
     contextPackage,
+    userId,
   };
 
   try {
-    const response = await fetch("/api/chat", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/chat",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify(payload),
+        signal,
       },
-      body: JSON.stringify(payload),
-    });
+      35000
+    );
 
     const durationMs = Date.now() - startTime;
 
@@ -136,10 +312,33 @@ export async function sendChatMessage(
         requestPayload: payload,
         responsePayload: data,
         step: 4,
-        stageName: "Server Error",
+        stageName: response.status === 429 ? "Gemini Quota Exhausted (429)" : "Server Error",
         success: false,
         error: errorMessage,
       });
+
+      if (response.status === 429 && data && data.quotaExhausted) {
+        performanceMonitor.record({
+          endpoint: "/api/chat",
+          routingMode: data?.routingMode || "contextual",
+          model: "quota-exhausted-fallback",
+          totalLatencyMs: durationMs,
+          success: false,
+          fallbackUsed: true,
+        });
+        return {
+          reply: data.reply || data.message || errorMessage,
+          fallback: true,
+          quotaExhausted: true,
+          quotaMessage: data.quotaMessage || errorMessage,
+          toolsInvoked: data.toolsInvoked || [],
+          routingMode: data.routingMode,
+          modelUsed: "quota-exhausted-fallback",
+          totalLatencyMs: data.totalLatencyMs || durationMs,
+          situationalAssessment: data.situationalAssessment,
+          conceptualAnalysis: data.conceptualAnalysis,
+        };
+      }
 
       throw new Error(errorMessage);
     }
@@ -158,58 +357,355 @@ export async function sendChatMessage(
       success: true,
     });
 
+    performanceMonitor.record({
+      endpoint: "/api/chat",
+      routingMode: data?.routingMode || "contextual",
+      model: data?.modelUsed,
+      totalLatencyMs: durationMs,
+      contextRetrievalMs: contextPackage?.layeredSummary?.retrievalLatencyMs,
+      cacheHit: contextPackage?.layeredSummary?.cacheHit,
+      success: !data?.fallback,
+      fallbackUsed: Boolean(data?.fallback),
+    });
+
     const reply = data?.message || data?.reply || "";
     return {
       reply: reply || (language === "om" ? "Deebiin argame." : "Response received."),
       fallback: data?.fallback,
       toolsInvoked: data?.toolsInvoked || [],
+      routingMode: data?.routingMode,
+      modelUsed: data?.modelUsed,
+      totalLatencyMs: data?.totalLatencyMs || durationMs,
+      situationalAssessment: data?.situationalAssessment,
+      conceptualAnalysis: data?.conceptualAnalysis,
     };
   } catch (err: any) {
-    console.warn("[QAXALE Client] Chat API call using resilient offline fallback:", err?.message || err);
-
-    // Resilient offline fallback so users always get clear explanations & continuous clarification
-    const lastUserMessage = [...messages].reverse().find((m) => m.role === "user")?.content || "";
-    const allHistoryText = messages.map((m) => m.content).join(" ").toLowerCase();
-    const isOm = language === "om";
-
-    let fallbackReply = "";
-    if (allHistoryText.includes("probability") || allHistoryText.includes("carraa") || allHistoryText.includes("odds") || allHistoryText.includes("kelly")) {
-      fallbackReply = isOm
-        ? `### 🔍 QAXALE: Ibsa Bu'uuraa & Herrega Carraa (Resilient Offline Mode)
-**1. Maal Inni:** Herregni carraa (probability) carraa bu'aa tapha tokkoo herregaan agarsiisa: \`Carraa Ta'uu (%) = (1 / Odds) × 100\`. Fakkeenyaaf, odds 2.00 jechuun carraan isaa 50% dha.
-**2. Maal Miti:** Odds yoomiyyuu mirkaneessa (guarantee) miti. Odds 1.20 illee carraa kufuu 16.7% qaba.
-**3. Qajeelfama:** Qabeenya kee keessaa 1-2.5% caalaa matumaa hin saaxilin (Half-Kelly). Kasaaraa deebisuuf maallaqa hin dabalin.`
-        : `### 🔍 QAXALE: Core Probability Clarification (Resilient Offline Mode)
-**1. What It Is:** Implied probability is mathematically calculated via \`P (%) = (1 / Decimal Odds) * 100\` (e.g. 2.00 odds = 50% implied probability).
-**2. What It Is NOT:** Odds are not guarantees. Even at 1.20 odds, an empirical 16.7% failure risk exists.
-**3. Non-Negotiable Rule:** Cap single stakes strictly to 1–2.5% (Half-Kelly). Never chase drawdowns.`;
-    } else if (allHistoryText.includes("arsenal") || allHistoryText.includes("madrid") || allHistoryText.includes("football") || allHistoryText.includes("kubbaa") || allHistoryText.includes("match")) {
-      fallbackReply = isOm
-        ? `### ⚽ QAXALE: Xiinxala Taphaa (Resilient Offline Mode)
-- **Ragaa Mirkanaa'e:** Qabxii darbe, qophii garee fi miidhaa taphattootaa qoradhu.
-- **Tilmaama:** Taphni kubbaa miilaa jijjiirama hedduu qaba; tilmaamni hundi carraa qofa agarsiisa malee hin mirkaneessu.
-- **Ibsa Dabalataaf:** 'Ibsa Taasisi' tuquun dhimma addaa qorachuu dandeessa.`
-        : `### ⚽ QAXALE: Match Analysis Framework (Resilient Offline Mode)
-- **Empirical Baseline:** Assess past form, team lineups, and head-to-head records.
-- **Variance:** Matches carry inherent unpredictability; models provide probabilities, never certainty.
-- **Continuous Clarification:** Select 'Clarify & Demystify' to explore specific matchup dynamics.`;
-    } else {
-      fallbackReply = isOm
-        ? `### 💡 QAXALE: Ibsa & Qorannoo
-Gaaffii keessan "${lastUserMessage.slice(0, 60)}" ilaalchisee:
-- **Yaada Bu'uuraa:** Qabxiilee ijoo fi ragaa qabatamaa adda baasuun barbaachisaadha.
-- **Ibsa Dabalataa:** 'Ibsa Taasisi' tuquun caasaa fi fakkeenya dabalataa argachuu dandeessu.`
-        : `### 💡 QAXALE: Conceptual Clarification
-Regarding "${lastUserMessage.slice(0, 60)}":
-- **First Principles:** Isolate verified evidence, clarify common misconceptions, and evaluate bounded criteria.
-- **Continuous Clarification:** Click 'Clarify & Demystify' or 'Detailed Description' to continue deconstructing without interruption.`;
+    if (signal?.aborted || err?.name === "AbortError") {
+      return {
+        reply: language === "om" ? "Deebiin addaan kutameera." : "Generation stopped.",
+        aborted: true,
+        routingMode: contextPackage?.situationalAssessment?.recommendedMode || "contextual",
+      };
     }
 
-    return {
-      reply: fallbackReply,
-      fallback: true,
-      toolsInvoked: ["resilient_offline_mode"],
+    const durationMs = Date.now() - startTime;
+    const isOffline = err instanceof OfflineError || (typeof navigator !== "undefined" && navigator.onLine === false);
+    performanceMonitor.record({
+      endpoint: "/api/chat",
+      routingMode: contextPackage?.situationalAssessment?.recommendedMode || "contextual",
+      totalLatencyMs: durationMs,
+      contextRetrievalMs: contextPackage?.layeredSummary?.retrievalLatencyMs,
+      success: false,
+      fallbackUsed: true,
+      errorCategory: isOffline ? "network" : "backend",
+      errorMessage: err?.message || "Chat API error",
+    });
+    reportOperationalClientError({
+      category: isOffline ? "network" : "backend",
+      endpoint: "/api/chat",
+      code: isOffline ? "OFFLINE" : "CHAT_API_FAILED",
+      message: err?.message || err,
+    });
+
+    console.warn("[QAXALE Client] Chat API call using resilient offline fallback:", err?.message || err);
+    return buildOfflineChatFallback(messages, language);
+  }
+}
+
+/**
+ * Progressive SSE streaming client with TTFT measurement, clean abort handling,
+ * and automatic fallback to /api/chat if the stream fails before any chunks arrive.
+ */
+export async function sendChatMessageStream(
+  messages: Array<{ role: "user" | "assistant"; content: string }>,
+  language: AppLanguage = "om",
+  mode: ChatMode = "standard",
+  brevity: ResponseBrevity = "concise",
+  autonomous: boolean = true,
+  userMemory?: UserMemoryProfile,
+  conversationSummary?: string,
+  contextPackage?: ContextPackage,
+  userId?: string,
+  callbacks?: StreamChatCallbacks,
+  signal?: AbortSignal
+): Promise<ChatResponseResult> {
+  const startTime = Date.now();
+  let ttftMs: number | undefined;
+  let accumulated = "";
+  let routingMeta: {
+    routingMode?: ResponseRoutingMode;
+    modelUsed?: string;
+    situationalAssessment?: SituationalAssessment;
+    conceptualAnalysis?: ConceptualAnalysis;
+    toolsInvoked?: string[];
+  } = {
+    routingMode: contextPackage?.situationalAssessment?.recommendedMode,
+    situationalAssessment: contextPackage?.situationalAssessment,
+    conceptualAnalysis: contextPackage?.conceptualAnalysis,
+  };
+  let doneMeta: any = null;
+
+  const payload = {
+    messages,
+    language,
+    mode,
+    brevity,
+    autonomous,
+    userMemory,
+    conversationSummary,
+    contextPackage,
+    userId,
+  };
+
+  try {
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/chat/stream",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      60000
+    );
+
+    if (!response.ok || !response.body) {
+      throw new Error(`Stream endpoint unavailable (${response.status})`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    const processEventBlock = (block: string) => {
+      const lines = block.split("\n");
+      let eventType = "message";
+      const dataLines: string[] = [];
+
+      for (const line of lines) {
+        if (line.startsWith("event:")) {
+          eventType = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join("\n");
+      let parsed: any;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        return;
+      }
+
+      if (eventType === "routing") {
+        routingMeta = {
+          ...routingMeta,
+          routingMode: parsed.routingMode || routingMeta.routingMode,
+          modelUsed: parsed.modelCandidate || routingMeta.modelUsed,
+          situationalAssessment: parsed.situationalAssessment || routingMeta.situationalAssessment,
+          conceptualAnalysis: parsed.conceptualAnalysis || routingMeta.conceptualAnalysis,
+          toolsInvoked: parsed.toolsInvoked || routingMeta.toolsInvoked,
+        };
+        callbacks?.onRouting?.({
+          routingMode: routingMeta.routingMode || "contextual",
+          modelCandidate: parsed.modelCandidate,
+          situationalAssessment: routingMeta.situationalAssessment,
+          conceptualAnalysis: routingMeta.conceptualAnalysis,
+          toolsInvoked: routingMeta.toolsInvoked,
+        });
+      } else if (eventType === "chunk") {
+        const delta = typeof parsed.delta === "string" ? parsed.delta : "";
+        if (delta) {
+          if (ttftMs === undefined) {
+            ttftMs = Math.max(1, Date.now() - startTime);
+          }
+          accumulated += delta;
+          callbacks?.onChunk?.(delta, accumulated);
+        }
+      } else if (eventType === "error") {
+        if (parsed?.code === "QUOTA_EXHAUSTED" || parsed?.status === 429) {
+          doneMeta = {
+            ...(doneMeta || {}),
+            quotaExhausted: true,
+            quotaMessage: parsed.message,
+          };
+        }
+      } else if (eventType === "done") {
+        doneMeta = parsed;
+        if (!accumulated && typeof parsed.reply === "string" && parsed.reply) {
+          accumulated = parsed.reply;
+          callbacks?.onChunk?.(accumulated, accumulated);
+        }
+      }
     };
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        if (buffer.trim()) {
+          processEventBlock(buffer);
+        }
+        break;
+      }
+
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop() || "";
+
+      for (const block of blocks) {
+        if (block.trim()) {
+          processEventBlock(block);
+        }
+      }
+    }
+
+    const totalLatencyMs = Date.now() - startTime;
+    const finalReply = (doneMeta?.reply || accumulated || "").trim();
+    const effectiveTtft = doneMeta?.ttftMs ?? ttftMs ?? totalLatencyMs;
+    const isQuotaExhausted = Boolean(doneMeta?.quotaExhausted);
+
+    performanceMonitor.record({
+      endpoint: "/api/chat/stream",
+      routingMode: doneMeta?.routingMode || routingMeta.routingMode || "contextual",
+      model: doneMeta?.modelUsed || routingMeta.modelUsed,
+      ttftMs: effectiveTtft,
+      totalLatencyMs,
+      contextRetrievalMs: contextPackage?.layeredSummary?.retrievalLatencyMs,
+      cacheHit: Boolean(doneMeta?.cacheHit || contextPackage?.layeredSummary?.cacheHit),
+      streamInterrupted: false,
+      success: !doneMeta?.fallback && !isQuotaExhausted,
+      fallbackUsed: Boolean(doneMeta?.fallback),
+    });
+
+    recordTelemetry({
+      id: `stream-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: Date.now(),
+      endpoint: "/api/chat/stream",
+      method: "POST",
+      status: isQuotaExhausted ? 429 : 200,
+      durationMs: totalLatencyMs,
+      requestPayload: payload,
+      responsePayload: {
+        routingMode: doneMeta?.routingMode || routingMeta.routingMode,
+        modelUsed: doneMeta?.modelUsed || routingMeta.modelUsed,
+        ttftMs: effectiveTtft,
+        cacheHit: Boolean(doneMeta?.cacheHit),
+        fallback: Boolean(doneMeta?.fallback),
+        quotaExhausted: isQuotaExhausted,
+      },
+      step: isQuotaExhausted ? 4 : 7,
+      stageName: isQuotaExhausted ? "Gemini Quota Exhausted (429)" : "Streamed to User Display",
+      success: !isQuotaExhausted,
+      error: isQuotaExhausted ? doneMeta?.quotaMessage : undefined,
+    });
+
+    return {
+      reply: finalReply || (language === "om" ? "Deebiin argame." : "Response received."),
+      fallback: Boolean(doneMeta?.fallback),
+      quotaExhausted: isQuotaExhausted,
+      quotaMessage: doneMeta?.quotaMessage,
+      toolsInvoked: doneMeta?.toolsInvoked || routingMeta.toolsInvoked || [],
+      routingMode: doneMeta?.routingMode || routingMeta.routingMode,
+      modelUsed: doneMeta?.modelUsed || routingMeta.modelUsed,
+      ttftMs: effectiveTtft,
+      totalLatencyMs,
+      cacheHit: Boolean(doneMeta?.cacheHit),
+      situationalAssessment: routingMeta.situationalAssessment,
+      conceptualAnalysis: routingMeta.conceptualAnalysis,
+    };
+  } catch (err: any) {
+    const totalLatencyMs = Date.now() - startTime;
+
+    if (signal?.aborted || err?.name === "AbortError") {
+      performanceMonitor.record({
+        endpoint: "/api/chat/stream",
+        routingMode: routingMeta.routingMode || "contextual",
+        model: routingMeta.modelUsed,
+        ttftMs,
+        totalLatencyMs,
+        streamInterrupted: true,
+        success: true,
+        fallbackUsed: false,
+      });
+
+      return {
+        reply:
+          accumulated.trim() ||
+          (language === "om" ? "Deebiin fedhii keessaniin dhaabameera." : "Response generation stopped."),
+        aborted: true,
+        ttftMs,
+        totalLatencyMs,
+        routingMode: routingMeta.routingMode,
+        modelUsed: routingMeta.modelUsed,
+        toolsInvoked: routingMeta.toolsInvoked,
+        situationalAssessment: routingMeta.situationalAssessment,
+        conceptualAnalysis: routingMeta.conceptualAnalysis,
+      };
+    }
+
+    // If partial chunks already arrived before connection dropped, preserve partial answer cleanly
+    if (accumulated.trim().length > 20) {
+      performanceMonitor.record({
+        endpoint: "/api/chat/stream",
+        routingMode: routingMeta.routingMode || "contextual",
+        ttftMs,
+        totalLatencyMs,
+        streamInterrupted: true,
+        success: false,
+        fallbackUsed: true,
+      });
+
+      const notice =
+        language === "om"
+          ? "\n\n_(Hubachiisa: Sararri tamsaasa ergaa addaan citeera; kutaan jalqabaa eegameera.)_"
+          : "\n\n_(Note: Connection was interrupted mid-stream; partial output preserved.)_";
+      return {
+        reply: accumulated.trim() + notice,
+        fallback: true,
+        ttftMs,
+        totalLatencyMs,
+        routingMode: routingMeta.routingMode,
+        modelUsed: routingMeta.modelUsed,
+        situationalAssessment: routingMeta.situationalAssessment,
+        conceptualAnalysis: routingMeta.conceptualAnalysis,
+      };
+    }
+
+    // Stream failed before first chunk — gracefully fall back to standard /api/chat
+    console.warn("[QAXALE Stream] Falling back to /api/chat:", err?.message || err);
+    return sendChatMessage(
+      messages,
+      language,
+      mode,
+      brevity,
+      autonomous,
+      userMemory,
+      conversationSummary,
+      contextPackage,
+      userId,
+      signal
+    );
+  }
+}
+
+export async function fetchPlatformPerformance(): Promise<{
+  success: boolean;
+  summary: PerformanceSummary;
+  recentSamples: PerformanceMetricSample[];
+} | null> {
+  try {
+    const response = await fetchWithTimeout("/api/platform/performance", {}, 12000);
+    if (!response.ok) return null;
+    return await response.json();
+  } catch (err) {
+    console.warn("Platform performance fetch error:", err);
+    return null;
   }
 }
 
@@ -224,11 +720,16 @@ export async function summarizeConversation(
   const payload = { messages, language };
 
   try {
-    const response = await fetch("/api/chat/summarize", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/chat/summarize",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify(payload),
+      },
+      25000
+    );
 
     const durationMs = Date.now() - startTime;
     const data = await response.json();
@@ -286,13 +787,19 @@ export async function translateText(
   };
 
   try {
-    const response = await fetch("/api/translate", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/translate",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      30000
+    );
 
     const durationMs = Date.now() - startTime;
 
@@ -350,9 +857,17 @@ export async function translateText(
     };
   } catch (err: any) {
     console.error("Translation API call failed:", err?.message || err);
+    reportOperationalClientError({
+      category: err instanceof OfflineError ? "network" : "backend",
+      endpoint: "/api/translate",
+      message: err?.message || err,
+    });
     return {
       translatedText: targetLang === "om" ? `[Hiika]: ${text}` : `[Translation]: ${text}`,
-      culturalOrGrammarNotes: "Ibsa hiikaa yeroof argachuu hin dandeenye.",
+      culturalOrGrammarNotes:
+        err instanceof OfflineError
+          ? "Offline: Please check your internet connection."
+          : "Ibsa hiikaa yeroof argachuu hin dandeenye.",
       success: false,
     };
   }
@@ -375,13 +890,19 @@ export async function executeCode(
   const payload = { code, language };
 
   try {
-    const response = await fetch("/api/code-run", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/code-run",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      20000
+    );
 
     const durationMs = Date.now() - startTime;
     const data = await response.json();
@@ -410,6 +931,11 @@ export async function executeCode(
     };
   } catch (err: any) {
     console.error("Code run error:", err);
+    reportOperationalClientError({
+      category: err instanceof OfflineError ? "network" : "backend",
+      endpoint: "/api/code-run",
+      message: err?.message || err,
+    });
     return {
       success: false,
       stdout: "",
@@ -429,13 +955,19 @@ export async function explainCode(
   const payload = { code, language, targetLanguage };
 
   try {
-    const response = await fetch("/api/code-explain", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/code-explain",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      30000
+    );
 
     const durationMs = Date.now() - startTime;
 
@@ -501,6 +1033,11 @@ export async function explainCode(
     };
   } catch (err: any) {
     console.error("Code explain API call failed:", err?.message || err);
+    reportOperationalClientError({
+      category: err instanceof OfflineError ? "network" : "backend",
+      endpoint: "/api/code-explain",
+      message: err?.message || err,
+    });
     return {
       title: "Ibsa Koodii (Code Explanation)",
       summary:
@@ -524,13 +1061,19 @@ export async function lookupDictionaryTerm(term: string): Promise<DictionaryApiR
   const payload = { word: term, term };
 
   try {
-    const response = await fetch("/api/dictionary", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/dictionary",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      25000
+    );
 
     const durationMs = Date.now() - startTime;
 
@@ -582,6 +1125,11 @@ export async function lookupDictionaryTerm(term: string): Promise<DictionaryApiR
     return data;
   } catch (err: any) {
     console.error("Dictionary lookup error:", err?.message || err);
+    reportOperationalClientError({
+      category: err instanceof OfflineError ? "network" : "backend",
+      endpoint: "/api/dictionary",
+      message: err?.message || err,
+    });
     return null;
   }
 }
@@ -610,11 +1158,16 @@ export async function performDeepResearch(
   const payload = { topic, language, depth };
 
   try {
-    const response = await fetch("/api/deep-research", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/deep-research",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify(payload),
+      },
+      40000
+    );
 
     const data = await response.json();
     recordTelemetry({
@@ -628,16 +1181,24 @@ export async function performDeepResearch(
       responsePayload: data,
       step: 6,
       stageName: "Deep Research Execution",
-      success: data.success ?? true,
+      success: response.ok && (data.success ?? true),
     });
 
+    if (!response.ok) {
+      throw new Error(data?.error || `Deep research failed (${response.status})`);
+    }
     return data;
   } catch (err: any) {
     console.error("Deep research client error:", err);
+    reportOperationalClientError({
+      category: err instanceof OfflineError ? "network" : "backend",
+      endpoint: "/api/deep-research",
+      message: err?.message || err,
+    });
     return {
       success: false,
       title: `Research: ${topic}`,
-      executiveSummary: "Unable to complete deep research at this time.",
+      executiveSummary: err?.message || "Unable to complete deep research at this time.",
       firstPrinciples: [],
       verifiedFacts: [],
       criticalCounterarguments: [],
@@ -666,11 +1227,16 @@ export async function generateDiagram(
   const payload = { prompt, type, language };
 
   try {
-    const response = await fetch("/api/diagram-generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/diagram-generate",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify(payload),
+      },
+      35000
+    );
 
     const data = await response.json();
     recordTelemetry({
@@ -684,16 +1250,24 @@ export async function generateDiagram(
       responsePayload: data,
       step: 6,
       stageName: "Visual Diagram Generation",
-      success: data.success ?? true,
+      success: response.ok && (data.success ?? true),
     });
 
+    if (!response.ok) {
+      throw new Error(data?.error || `Diagram request failed (${response.status})`);
+    }
     return data;
   } catch (err: any) {
     console.error("Diagram client error:", err);
+    reportOperationalClientError({
+      category: err instanceof OfflineError ? "network" : "backend",
+      endpoint: "/api/diagram-generate",
+      message: err?.message || err,
+    });
     return {
       success: false,
       title: prompt,
-      description: "Failed to generate diagram.",
+      description: err?.message || "Failed to generate diagram.",
     };
   }
 }
@@ -719,11 +1293,16 @@ export async function analyzeDocument(
   const payload = { text, fileName, language };
 
   try {
-    const response = await fetch("/api/document-analyze", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/document-analyze",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify(payload),
+      },
+      35000
+    );
 
     const data = await response.json();
     recordTelemetry({
@@ -737,16 +1316,24 @@ export async function analyzeDocument(
       responsePayload: data,
       step: 6,
       stageName: "Document Intelligence Extraction",
-      success: data.success ?? true,
+      success: response.ok && (data.success ?? true),
     });
 
+    if (!response.ok) {
+      throw new Error(data?.error || `Document analysis failed (${response.status})`);
+    }
     return data;
   } catch (err: any) {
     console.error("Document analysis client error:", err);
+    reportOperationalClientError({
+      category: err instanceof OfflineError ? "network" : "backend",
+      endpoint: "/api/document-analyze",
+      message: err?.message || err,
+    });
     return {
       success: false,
       title: fileName,
-      summary: "Failed to analyze document.",
+      summary: err?.message || "Failed to analyze document.",
       wordCount: 0,
       readingTimeMin: 0,
       keyTakeaways: [],
@@ -774,11 +1361,16 @@ export async function solveMathProbability(
   const payload = { problem, language };
 
   try {
-    const response = await fetch("/api/math-probability", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/math-probability",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify(payload),
+      },
+      35000
+    );
 
     const data = await response.json();
     recordTelemetry({
@@ -792,16 +1384,24 @@ export async function solveMathProbability(
       responsePayload: data,
       step: 6,
       stageName: "Mathematical & Probability Solver",
-      success: data.success ?? true,
+      success: response.ok && (data.success ?? true),
     });
 
+    if (!response.ok) {
+      throw new Error(data?.error || `Math solver failed (${response.status})`);
+    }
     return data;
   } catch (err: any) {
     console.error("Math solver client error:", err);
+    reportOperationalClientError({
+      category: err instanceof OfflineError ? "network" : "backend",
+      endpoint: "/api/math-probability",
+      message: err?.message || err,
+    });
     return {
       success: false,
       problemTitle: problem,
-      finalAnswer: "Error solving mathematical equation.",
+      finalAnswer: err?.message || "Error solving mathematical equation.",
       stepByStepProof: [],
     };
   }
@@ -851,11 +1451,16 @@ export async function performGoogleSearchGrounding(
   const payload = { query, language };
 
   try {
-    const response = await fetch("/api/google-search-grounding", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/google-search-grounding",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify(payload),
+      },
+      38000
+    );
 
     const data = await response.json();
     recordTelemetry({
@@ -869,16 +1474,24 @@ export async function performGoogleSearchGrounding(
       responsePayload: data,
       step: 6,
       stageName: "Google Real-Time Search Grounding",
-      success: data.success ?? true,
+      success: response.ok && (data.success ?? true),
     });
 
+    if (!response.ok) {
+      throw new Error(data?.error || `Search grounding failed (${response.status})`);
+    }
     return data;
   } catch (err: any) {
     console.error("Google grounding client error:", err);
+    reportOperationalClientError({
+      category: err instanceof OfflineError ? "network" : "backend",
+      endpoint: "/api/google-search-grounding",
+      message: err?.message || err,
+    });
     return {
       success: false,
       query,
-      text: "Unable to retrieve real-time Google grounded data at this moment.",
+      text: err?.message || "Unable to retrieve real-time Google grounded data at this moment.",
       searchQueries: [query],
       sources: [],
     };
@@ -907,11 +1520,16 @@ export async function dispatchWebhookConnector(
   const payload = { url, method, headers, body };
 
   try {
-    const response = await fetch("/api/connectors/webhook", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/connectors/webhook",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify(payload),
+      },
+      25000
+    );
 
     const data = await response.json();
     recordTelemetry({
@@ -925,12 +1543,31 @@ export async function dispatchWebhookConnector(
       responsePayload: data,
       step: 6,
       stageName: "External Webhook / API Dispatch",
-      success: data.success ?? true,
+      success: response.ok && (data.success ?? true),
     });
+
+    if (!response.ok) {
+      return {
+        success: false,
+        status: response.status,
+        durationMs: Date.now() - startTime,
+        error:
+          response.status === 401
+            ? "Sign in (or continue as Guest) to dispatch external connector requests."
+            : data?.error || `Connector error (${response.status})`,
+        url,
+        method,
+      };
+    }
 
     return data;
   } catch (err: any) {
     console.error("Webhook connector error:", err);
+    reportOperationalClientError({
+      category: err instanceof OfflineError ? "network" : "backend",
+      endpoint: "/api/connectors/webhook",
+      message: err?.message || err,
+    });
     return {
       success: false,
       durationMs: Date.now() - startTime,
@@ -957,11 +1594,16 @@ export async function exportDocumentData(
   metadata: Record<string, any> = {}
 ): Promise<ExportConnectorResult | null> {
   try {
-    const response = await fetch("/api/connectors/export", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, content, format, metadata }),
-    });
+    const response = await fetchWithTimeout(
+      "/api/connectors/export",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, content, format, metadata }),
+      },
+      20000
+    );
+    if (!response.ok) return null;
     return await response.json();
   } catch (err) {
     console.error("Export connector error:", err);
@@ -969,9 +1611,32 @@ export async function exportDocumentData(
   }
 }
 
+export interface SpecialistCapabilityEntry {
+  id: string;
+  name: string;
+  version: string;
+  pillar: string;
+  readinessState: SpecialistReadinessStatus;
+  capabilities: string[];
+  requiredDependencies: string[];
+  evaluationCriteria: string[];
+  errorHandlingPolicy: string;
+}
+
+export interface OperationalReadinessPayload {
+  success: boolean;
+  readiness: ReadinessReport;
+  specialists: SpecialistCapabilityEntry[];
+  startupOrder?: string[];
+  cleanedEntries?: number;
+}
+
 export interface SystemHealthData {
   success: boolean;
   status: string;
+  overallState?: string;
+  readiness?: ReadinessReport;
+  specialists?: SpecialistCapabilityEntry[];
   uptimeSec: number;
   timestamp: number;
   version: string;
@@ -982,14 +1647,45 @@ export interface SystemHealthData {
   firestoreConfigured: boolean;
   firestoreDb: string;
   activeEndpoints: string[];
+  performanceSummary?: PerformanceSummary;
 }
 
 export async function fetchSystemHealth(): Promise<SystemHealthData | null> {
   try {
-    const response = await fetch("/api/connectors/system-health");
+    const response = await fetchWithTimeout("/api/connectors/system-health", {}, 12000);
+    if (!response.ok) return null;
     return await response.json();
   } catch (err) {
     console.error("Health check error:", err);
+    return null;
+  }
+}
+
+export async function fetchOperationalReadiness(): Promise<OperationalReadinessPayload | null> {
+  try {
+    const response = await fetchWithTimeout("/api/readiness", {}, 12000);
+    if (!response.ok) return null;
+    return await response.json();
+  } catch (err) {
+    console.warn("Operational readiness fetch error:", err);
+    return null;
+  }
+}
+
+export async function runReadinessMaintenance(): Promise<OperationalReadinessPayload | null> {
+  try {
+    const response = await fetchWithTimeout(
+      "/api/readiness/maintenance",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      },
+      15000
+    );
+    if (!response.ok) return null;
+    return await response.json();
+  } catch (err) {
+    console.warn("Readiness maintenance trigger error:", err);
     return null;
   }
 }
@@ -1007,7 +1703,7 @@ export function saveCloudSyncSnapshot(snapshot: CloudSyncSnapshot) {
   try {
     const history = getCloudSyncHistory();
     history.unshift(snapshot);
-    localStorage.setItem("qaxale_cloud_sync_history", JSON.stringify(history.slice(0, 20)));
+    safeLocalStorageSet("qaxale_cloud_sync_history", JSON.stringify(history.slice(0, 20)));
   } catch (e) {
     console.error("Error storing sync snapshot:", e);
   }
@@ -1015,7 +1711,7 @@ export function saveCloudSyncSnapshot(snapshot: CloudSyncSnapshot) {
 
 export function getCloudSyncHistory(): CloudSyncSnapshot[] {
   try {
-    const data = localStorage.getItem("qaxale_cloud_sync_history");
+    const data = safeLocalStorageGet("qaxale_cloud_sync_history");
     return data ? JSON.parse(data) : [];
   } catch {
     return [];
@@ -1028,13 +1724,19 @@ export async function testRawEndpoint(
 ): Promise<{ status: number; durationMs: number; data: any; ok: boolean }> {
   const startTime = Date.now();
   try {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      endpoint,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      25000
+    );
 
     const durationMs = Date.now() - startTime;
     let data: any;
@@ -1089,5 +1791,112 @@ export async function testRawEndpoint(
       data: errorData,
       ok: false,
     };
+  }
+}
+
+export interface UsageQuotaSnapshot {
+  actorKey: string;
+  actorType: "user" | "guest_ip";
+  tier: "verified" | "anonymous_guest";
+  minuteUsed: number;
+  minuteLimit: number;
+  dailyAiUsed: number;
+  dailyAiLimit: number;
+  remainingDailyAi: number;
+  resetDateUtc: string;
+}
+
+export interface UsageMeResponse {
+  success: boolean;
+  authenticated: boolean;
+  isAnonymous: boolean;
+  isAdmin: boolean;
+  emailVerified: boolean;
+  strictAuthEnforced: boolean;
+  usage: UsageQuotaSnapshot;
+}
+
+export interface AdminOverviewResponse {
+  success: boolean;
+  readiness: ReadinessReport;
+  usage: {
+    activeActors: number;
+    totalDailyAiRequests: number;
+    topActorsCount: number;
+  };
+  cacheCount: number;
+  models: Array<{ model: string; available: boolean; cooldownUntil: number | null }>;
+  securityPosture: {
+    strictAuthEnforced: boolean;
+    hasGeminiKey: boolean;
+    hasAltAiProvider: boolean;
+    sandboxIsolated: boolean;
+    ssrfDnsGuard: boolean;
+    sourceDownloadEnabled: boolean;
+  };
+  recentPerformance: PerformanceSummary;
+  timestamp: number;
+}
+
+export async function fetchUsageSummary(): Promise<UsageMeResponse | null> {
+  try {
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/usage/me",
+      {
+        headers: { ...authHeaders },
+      },
+      12000
+    );
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAdminOverview(): Promise<AdminOverviewResponse | null> {
+  try {
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/admin/overview",
+      {
+        headers: { ...authHeaders },
+      },
+      12000
+    );
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadAdminSourceZip(): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const authHeaders = await getAuthHeaders();
+    const response = await fetchWithTimeout(
+      "/api/download-zip",
+      {
+        headers: { ...authHeaders },
+      },
+      45000
+    );
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      return { ok: false, error: data?.error || `Download rejected (${response.status}).` };
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "qaxale-v3-source.zip";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Failed to download source archive." };
   }
 }

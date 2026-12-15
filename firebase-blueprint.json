@@ -3,18 +3,20 @@
     "users": {
       "title": "User Profiles & Progress",
       "description": "Stores user learning progress, streak, stats, and preferences",
+      "type": "object",
       "properties": {
-        "userId": { "type": "string", "description": "Unique user identifier or device identifier" },
-        "language": { "type": "string", "description": "Preferred language (om | en)" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Unique user identifier" },
+        "language": { "type": "string", "enum": ["om", "en"], "description": "Preferred language (om | en)" },
         "streakDays": { "type": "number", "description": "Current learning streak days" },
-        "totalTermsMastered": { "type": "number", "description": "Count of mastered tech terms" },
-        "totalChallengesCompleted": { "type": "number", "description": "Count of completed challenges" },
-        "totalTranslations": { "type": "number", "description": "Count of translations made" },
-        "totalCodeExplains": { "type": "number", "description": "Count of code snippets explained" },
-        "masteredTerms": { "type": "array", "description": "List of mastered vocabulary term IDs" },
-        "bookmarkedTerms": { "type": "array", "description": "List of bookmarked vocabulary term IDs" },
+        "totalXP": { "type": "number", "description": "Total learning XP" },
+        "completedLessonIds": { "type": "array", "description": "List of completed lesson IDs" },
         "completedChallengeIds": { "type": "array", "description": "List of completed challenge IDs" },
-        "level": { "type": "number", "description": "User learning level" },
+        "bookmarkedTerms": { "type": "array", "description": "List of bookmarked vocabulary term IDs" },
+        "solvedQuizzesCount": { "type": "number", "description": "Completed quizzes count" },
+        "interpretedConceptsCount": { "type": "number", "description": "Interpreted concepts count" },
+        "projectsCreatedCount": { "type": "number", "description": "Projects created count" },
+        "lastActiveDate": { "type": "string", "maxLength": 32, "description": "Last active calendar date" },
+        "userMemory": { "type": "object", "description": "Long-term user memory profile preferences" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp" }
       },
       "required": ["userId", "language"]
@@ -22,61 +24,61 @@
     "conversations": {
       "title": "Chat Conversations",
       "description": "User AI conversation sessions",
+      "type": "object",
       "properties": {
-        "id": { "type": "string", "description": "Conversation ID" },
-        "userId": { "type": "string", "description": "Owner user ID" },
-        "title": { "type": "string", "description": "Conversation summary title" },
-        "language": { "type": "string", "description": "Conversation language" },
-        "mode": { "type": "string", "description": "Chat mode (standard, feynman, agency-loop, code-builder, socratic)" },
-        "messages": {
-          "type": "array",
-          "description": "Turn-by-turn chat history messages",
-          "items": {
-            "type": "object",
-            "properties": {
-              "id": { "type": "string" },
-              "role": { "type": "string" },
-              "content": { "type": "string" },
-              "timestamp": { "type": "number" },
-              "fallback": { "type": "boolean" }
-            }
-          }
-        },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Conversation ID" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Owner user ID" },
+        "title": { "type": "string", "maxLength": 200, "description": "Conversation summary title" },
+        "language": { "type": "string", "enum": ["om", "en"], "description": "Conversation language" },
+        "messages": { "type": "array", "description": "Turn-by-turn chat history messages" },
+        "summary": { "type": "string", "maxLength": 4000, "description": "Conversation summary" },
+        "keyTakeaways": { "type": "array", "description": "Synthesized key takeaways" },
         "createdAt": { "type": "number", "description": "Creation timestamp" },
-        "updatedAt": { "type": "number", "description": "Last message timestamp" }
+        "updatedAt": { "type": "number", "description": "Last message timestamp" },
+        "syncedAt": { "type": "string", "format": "date-time", "description": "Server sync timestamp" }
       },
       "required": ["id", "userId", "messages"]
     },
     "autonomous_tasks": {
       "title": "Autonomous Agent Tasks & Missions",
-      "description": "Stores autonomous missions, cognitive step logs, tool telemetry, and executive dossiers",
+      "description": "Durable autonomous missions, preparation assessments, checkpoints, tool telemetry, and honest completion reports",
+      "type": "object",
       "properties": {
-        "id": { "type": "string", "description": "Mission task identifier" },
-        "userId": { "type": "string", "description": "Owner user identifier" },
-        "title": { "type": "string", "description": "Mission title" },
-        "goal": { "type": "string", "description": "High-level autonomous objective" },
-        "domain": { "type": "string", "description": "Domain category" },
-        "autonomyMode": { "type": "string", "description": "Autonomy level: full or human-in-the-loop" },
-        "status": { "type": "string", "description": "Execution status" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Mission task identifier" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Owner user identifier" },
+        "title": { "type": "string", "maxLength": 200, "description": "Mission title" },
+        "goal": { "type": "string", "maxLength": 4000, "description": "High-level autonomous objective" },
+        "domain": { "type": "string", "maxLength": 64, "description": "Domain category" },
+        "taskCategory": { "type": "string", "maxLength": 64, "description": "Formal mission classification category" },
+        "autonomyMode": { "type": "string", "enum": ["full", "human-in-the-loop"], "description": "Autonomy level" },
+        "status": { "type": "string", "maxLength": 64, "description": "Mission execution status" },
+        "durableState": { "type": "string", "maxLength": 64, "description": "Durable continuity state (pending|prepared|running|waiting_for_input|waiting_for_approval|interrupted|recovering|completed|failed|cancelled)" },
+        "idempotencyKey": { "type": "string", "maxLength": 128, "description": "Duplicate submission prevention key" },
         "confidenceScore": { "type": "number", "description": "Calculated confidence percentage" },
         "steps": { "type": "array", "description": "Telemetry logs of tool execution steps" },
+        "checkpoint": { "type": "object", "description": "Resumable execution checkpoint state" },
+        "preparationReport": { "type": "object", "description": "Pre-execution readiness & dependency assessment" },
+        "completionReport": { "type": "object", "description": "Honest completion & partial-work outcome report" },
         "synthesis": { "type": "object", "description": "Synthesized executive dossier and recommendations" },
         "createdAt": { "type": "number", "description": "Creation epoch" },
-        "updatedAt": { "type": "number", "description": "Last update epoch" }
+        "completedAt": { "type": "number", "description": "Completion epoch" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last server update timestamp" }
       },
       "required": ["id", "userId", "goal", "status"]
     },
     "memories": {
       "title": "Long-Term Semantic Memory Items",
       "description": "User knowledge items, preferences, goals, and domain facts stored under /users/{userId}/memories/{memoryId}",
+      "type": "object",
       "properties": {
-        "id": { "type": "string", "description": "Memory unique ID" },
-        "userId": { "type": "string", "description": "Owner user ID" },
-        "category": { "type": "string", "description": "Category: personalization | goals | interests | projects | learning | communication | facts" },
-        "content": { "type": "string", "description": "Crisp declarative factual statement" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Memory unique ID" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Owner user ID" },
+        "category": { "type": "string", "enum": ["personalization", "goals", "interests", "projects", "learning", "communication", "facts"], "description": "Semantic memory category" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "Crisp declarative factual statement" },
         "confidence": { "type": "number", "description": "Confidence score 0.0 to 1.0" },
-        "source": { "type": "string", "description": "Origin of memory: user-stated | ai-inferred | system | manual" },
+        "source": { "type": "string", "maxLength": 64, "description": "Origin of memory" },
         "tags": { "type": "array", "description": "Searchable tags" },
+        "supersedesId": { "type": "string", "maxLength": 128, "description": "Replaced memory ID" },
         "isActive": { "type": "boolean", "description": "Whether memory is currently active" },
         "createdAt": { "type": "number", "description": "Creation timestamp epoch" },
         "updatedAt": { "type": "number", "description": "Update timestamp epoch" }
@@ -86,17 +88,40 @@
     "episodes": {
       "title": "Episodic Conversation Briefs",
       "description": "Conversation summary briefs and key takeaways stored under /users/{userId}/episodes/{episodeId}",
+      "type": "object",
       "properties": {
-        "id": { "type": "string", "description": "Episode unique ID" },
-        "userId": { "type": "string", "description": "Owner user ID" },
-        "conversationId": { "type": "string", "description": "Associated conversation ID" },
-        "title": { "type": "string", "description": "Session topic title" },
-        "summary": { "type": "string", "description": "Synthesized episodic summary" },
-        "keyTakeaways": { "type": "array", "description": "List of key decisions, discoveries, and takeaways" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Episode unique ID" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Owner user ID" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Associated conversation ID" },
+        "title": { "type": "string", "maxLength": 200, "description": "Session topic title" },
+        "summary": { "type": "string", "maxLength": 4000, "description": "Synthesized episodic summary" },
+        "keyTakeaways": { "type": "array", "description": "List of key decisions and takeaways" },
         "topics": { "type": "array", "description": "Identified topics" },
         "timestamp": { "type": "number", "description": "Timestamp epoch" }
       },
       "required": ["id", "userId", "conversationId", "summary", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/users" },
+      "description": "User profiles, learning progress, and long-term preferences"
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/memories" },
+      "description": "User-isolated semantic memories"
+    },
+    "/users/{userId}/episodes/{episodeId}": {
+      "schema": { "$ref": "#/entities/episodes" },
+      "description": "User-isolated episodic conversation briefs"
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/conversations" },
+      "description": "Owner-isolated AI conversation histories"
+    },
+    "/autonomous_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/autonomous_tasks" },
+      "description": "Durable mission checkpoints, execution logs, and completion reports"
     }
   }
 }

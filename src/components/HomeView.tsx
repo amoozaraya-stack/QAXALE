@@ -33,8 +33,17 @@ export const HomeView: React.FC = () => {
     setShowDataFlowModal,
   } = useApp();
 
-  const wordOfTheDay = TECH_DICTIONARY[0];
-  const featuredCourse = COURSES_DATA[0];
+  const wordOfTheDay = TECH_DICTIONARY?.[0] || {
+    id: "dict-default",
+    termOromo: "Hubannoo Nam-tolchee",
+    termEnglish: "Artificial Intelligence",
+    category: "ai" as const,
+    definitionOromo: "Dandeettii kompiitaraa kan akka namaatti yaaduu fi barachuu danda'u.",
+    definitionEnglish: "Computer systems capable of performing tasks that typically require human intelligence.",
+    exampleOromo: "AI fayyadamuun qorannoo saayinsii saffisiisuu dandeenya.",
+    exampleEnglish: "We can accelerate scientific research using AI.",
+  };
+  const featuredCourse = COURSES_DATA?.[0];
 
   const agencyPrompts = [
     {
@@ -179,8 +188,8 @@ export const HomeView: React.FC = () => {
               </div>
               <p className="text-[11.5px] text-slate-300 mt-0.5 leading-snug">
                 {language === "om"
-                  ? "Adeemsa of-danda'aa 6: Hubannoo, Ragaa Qabatamaa, Monte Carlo 10k, fi Xiinxala Saayinsii Murtoo"
-                  : "Self-directed 6-step loop: Perception, Empirical Grounding, 10k Monte Carlo, and Epistemic Synthesis"}
+                  ? "Adeemsa of-danda'aa: Hubannoo, Qorannoo Ragaa, Hiika Afaan Oromoo fi Xiinxala Bu'uuraa"
+                  : "Self-directed reasoning: Planning, Web Grounding, Afaan Oromoo Bridge & Synthesis"}
               </p>
             </div>
           </div>

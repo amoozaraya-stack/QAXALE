@@ -27,11 +27,16 @@ export const OddsProbabilityTool: React.FC = () => {
   const [userEstimatedProb, setUserEstimatedProb] = useState<number>(55); // in %
   const [bankroll, setBankroll] = useState<number>(1000);
 
+  // Clean numerical inputs against NaN or negative numbers
+  const safeOdds = isNaN(decimalOdds) || decimalOdds <= 0 ? 1.01 : decimalOdds;
+  const safeProb = isNaN(userEstimatedProb) ? 50 : Math.max(0, Math.min(100, userEstimatedProb));
+  const safeBankroll = isNaN(bankroll) || bankroll < 0 ? 0 : bankroll;
+
   // Computed Values
-  const impliedProbability = decimalOdds > 1 ? (1 / decimalOdds) * 100 : 0;
+  const impliedProbability = safeOdds > 1 ? (1 / safeOdds) * 100 : 0;
   const fractionalOdds = (() => {
-    if (decimalOdds <= 1) return "0/1";
-    const net = decimalOdds - 1;
+    if (safeOdds <= 1) return "0/1";
+    const net = safeOdds - 1;
     // Simple common fractional approximations
     const common: [number, string][] = [
       [0.5, "1/2"],
@@ -53,28 +58,28 @@ export const OddsProbabilityTool: React.FC = () => {
   })();
 
   const americanOdds = (() => {
-    if (decimalOdds >= 2.0) {
-      return `+${Math.round((decimalOdds - 1) * 100)}`;
-    } else if (decimalOdds > 1.0) {
-      return `-${Math.round(100 / (decimalOdds - 1))}`;
+    if (safeOdds >= 2.0) {
+      return `+${Math.round((safeOdds - 1) * 100)}`;
+    } else if (safeOdds > 1.0) {
+      return `-${Math.round(100 / (safeOdds - 1))}`;
     }
     return "+0";
   })();
 
   // Expected Value calculation
-  const pDec = userEstimatedProb / 100;
-  const evPct = (pDec * decimalOdds - 1) * 100;
+  const pDec = safeProb / 100;
+  const evPct = (pDec * safeOdds - 1) * 100;
   const hasValue = evPct > 0;
 
   // Kelly Criterion
-  const b = decimalOdds - 1;
+  const b = safeOdds - 1;
   const q = 1 - pDec;
   const fullKelly = b > 0 ? (b * pDec - q) / b : 0;
   const fullKellyPct = Math.max(0, fullKelly * 100);
   const halfKellyPct = Math.max(0, fullKellyPct * 0.5);
-  const userCap = userMemory.bankrollLimitPct || 2;
+  const userCap = userMemory?.bankrollLimitPct || 2;
   const recommendedStakePct = Math.min(halfKellyPct, userCap);
-  const recommendedStakeMoney = (bankroll * recommendedStakePct) / 100;
+  const recommendedStakeMoney = (safeBankroll * recommendedStakePct) / 100;
 
   // Market dictionary items
   const markets = [

@@ -2,7 +2,20 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Global helper functions
+    // Default Deny Catch-All Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
@@ -15,62 +28,142 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    // Entity Validation Blueprints (Anti-Update-Gap & Payload Bounds)
+    function isValidUserDoc(data, userId) {
+      return data.keys().hasAll(['userId'])
+        && data.keys().hasOnly([
+          'userId', 'language', 'completedLessonIds', 'completedChallengeIds',
+          'totalXP', 'streakDays', 'lastActiveDate', 'bookmarkedTerms',
+          'solvedQuizzesCount', 'interpretedConceptsCount', 'projectsCreatedCount',
+          'userMemory', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && (!('language' in data) || (data.language is string && data.language in ['om', 'en']))
+        && (!('totalXP' in data) || (data.totalXP is number && data.totalXP >= 0 && data.totalXP <= 10000000))
+        && (!('streakDays' in data) || (data.streakDays is number && data.streakDays >= 0 && data.streakDays <= 36500))
+        && (!('lastActiveDate' in data) || (data.lastActiveDate is string && data.lastActiveDate.size() <= 32))
+        && (!('completedLessonIds' in data) || (data.completedLessonIds is list && data.completedLessonIds.size() <= 500))
+        && (!('completedChallengeIds' in data) || (data.completedChallengeIds is list && data.completedChallengeIds.size() <= 500))
+        && (!('bookmarkedTerms' in data) || (data.bookmarkedTerms is list && data.bookmarkedTerms.size() <= 500));
+    }
+
+    function isValidMemoryDoc(data, userId, memoryId) {
+      return data.keys().hasAll(['id', 'userId', 'category', 'content', 'confidence', 'isActive'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'category', 'content', 'confidence',
+          'source', 'tags', 'supersedesId', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == memoryId
+        && data.userId is string && data.userId == userId
+        && data.category is string && data.category in ['personalization', 'goals', 'interests', 'projects', 'learning', 'communication', 'facts']
+        && data.content is string && data.content.size() > 0 && data.content.size() <= 2000
+        && data.confidence is number && data.confidence >= 0 && data.confidence <= 1
+        && data.isActive is bool
+        && (!('tags' in data) || (data.tags is list && data.tags.size() <= 20));
+    }
+
+    function isValidEpisodeDoc(data, userId, episodeId) {
+      return data.keys().hasAll(['id', 'userId', 'conversationId', 'summary', 'timestamp'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'conversationId', 'title', 'summary',
+          'keyTakeaways', 'topics', 'timestamp'
+        ])
+        && data.id is string && data.id == episodeId
+        && data.userId is string && data.userId == userId
+        && data.conversationId is string && data.conversationId.size() <= 128
+        && data.summary is string && data.summary.size() <= 4000
+        && (!('title' in data) || (data.title is string && data.title.size() <= 200))
+        && data.timestamp is number
+        && (!('keyTakeaways' in data) || (data.keyTakeaways is list && data.keyTakeaways.size() <= 30))
+        && (!('topics' in data) || (data.topics is list && data.topics.size() <= 30));
+    }
+
+    function isValidConversationDoc(data, convId) {
+      return data.keys().hasAll(['id', 'userId', 'messages'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'language', 'messages',
+          'summary', 'keyTakeaways', 'createdAt', 'updatedAt', 'syncedAt'
+        ])
+        && data.id is string && data.id == convId
+        && data.userId is string && data.userId == request.auth.uid
+        && (!('title' in data) || (data.title is string && data.title.size() <= 200))
+        && (!('language' in data) || (data.language is string && data.language in ['om', 'en']))
+        && data.messages is list && data.messages.size() <= 500
+        && (!('summary' in data) || data.summary == null || (data.summary is string && data.summary.size() <= 4000))
+        && (!('keyTakeaways' in data) || (data.keyTakeaways is list && data.keyTakeaways.size() <= 30));
+    }
+
+    function isValidAutonomousTaskDoc(data, taskId) {
+      return data.keys().hasAll(['id', 'userId', 'goal', 'status'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'goal', 'domain', 'taskCategory',
+          'autonomyMode', 'status', 'durableState', 'idempotencyKey',
+          'confidenceScore', 'steps', 'checkpoint', 'preparationReport',
+          'completionReport', 'synthesis', 'createdAt', 'completedAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == taskId
+        && data.userId is string && data.userId == request.auth.uid
+        && data.goal is string && data.goal.size() > 0 && data.goal.size() <= 4000
+        && data.status is string && data.status.size() <= 64
+        && (!('title' in data) || (data.title is string && data.title.size() <= 200))
+        && (!('domain' in data) || (data.domain is string && data.domain.size() <= 64))
+        && (!('durableState' in data) || (data.durableState is string && data.durableState.size() <= 64))
+        && (!('idempotencyKey' in data) || (data.idempotencyKey is string && data.idempotencyKey.size() <= 128))
+        && (!('steps' in data) || (data.steps is list && data.steps.size() <= 100));
+    }
+
     // 1. User Profiles & Progress (/users/{userId})
-    // Strictly accessible by the authenticated owner. Listing is forbidden.
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
-      allow create: if isOwner(userId) && isValidId(userId) && request.resource.data.userId == userId;
-      allow update: if isOwner(userId) && isValidId(userId) && request.resource.data.userId == userId;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserDoc(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(userId) && isValidUserDoc(incoming(), userId)
+        && incoming().userId == existing().userId;
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      // Long-term Semantic Memory Items (/users/{userId}/memories/{memoryId})
+      // Long-term Semantic Memory Items
       match /memories/{memoryId} {
         allow get, list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(memoryId) && request.resource.data.userId == userId;
-        allow update: if isOwner(userId) && isValidId(memoryId) && request.resource.data.userId == userId;
+        allow create: if isOwner(userId) && isValidId(memoryId) && isValidMemoryDoc(incoming(), userId, memoryId);
+        allow update: if isOwner(userId) && isValidId(memoryId) && isValidMemoryDoc(incoming(), userId, memoryId)
+          && incoming().userId == existing().userId;
         allow delete: if isOwner(userId) && isValidId(memoryId);
       }
 
-      // Episodic Conversation Briefs (/users/{userId}/episodes/{episodeId})
+      // Episodic Conversation Briefs
       match /episodes/{episodeId} {
         allow get, list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(episodeId) && request.resource.data.userId == userId;
-        allow update: if isOwner(userId) && isValidId(episodeId) && request.resource.data.userId == userId;
+        allow create: if isOwner(userId) && isValidId(episodeId) && isValidEpisodeDoc(incoming(), userId, episodeId);
+        allow update: if isOwner(userId) && isValidId(episodeId) && isValidEpisodeDoc(incoming(), userId, episodeId)
+          && incoming().userId == existing().userId;
         allow delete: if isOwner(userId) && isValidId(episodeId);
       }
     }
 
     // 2. Chat Conversations (/conversations/{conversationId})
-    // Strictly accessible by the owning user. List queries must filter by userId.
     match /conversations/{conversationId} {
-      allow get: if isSignedIn() && isValidId(conversationId) && resource.data.userId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create: if isSignedIn() && isValidId(conversationId) && request.resource.data.userId == request.auth.uid;
-      allow update: if isSignedIn() && isValidId(conversationId) && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid;
-      allow delete: if isSignedIn() && isValidId(conversationId) && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(conversationId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(conversationId) && isValidConversationDoc(incoming(), conversationId);
+      allow update: if isSignedIn() && isValidId(conversationId) && isValidConversationDoc(incoming(), conversationId)
+        && existing().userId == request.auth.uid && incoming().userId == existing().userId;
+      allow delete: if isSignedIn() && isValidId(conversationId) && existing().userId == request.auth.uid;
     }
 
-    // 3. Autonomous Tasks & Missions (/autonomous_tasks/{taskId})
-    // Strictly accessible by the owning user. List queries must filter by userId.
+    // 3. Autonomous Tasks & Durable Missions (/autonomous_tasks/{taskId})
     match /autonomous_tasks/{taskId} {
-      allow get: if isSignedIn() && isValidId(taskId) && resource.data.userId == request.auth.uid;
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
-      allow create: if isSignedIn() && isValidId(taskId) && request.resource.data.userId == request.auth.uid;
-      allow update: if isSignedIn() && isValidId(taskId) && resource.data.userId == request.auth.uid && request.resource.data.userId == request.auth.uid;
-      allow delete: if isSignedIn() && isValidId(taskId) && resource.data.userId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(taskId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(taskId) && isValidAutonomousTaskDoc(incoming(), taskId);
+      allow update: if isSignedIn() && isValidId(taskId) && isValidAutonomousTaskDoc(incoming(), taskId)
+        && existing().userId == request.auth.uid && incoming().userId == existing().userId;
+      allow delete: if isSignedIn() && isValidId(taskId) && existing().userId == request.auth.uid;
     }
 
     // 4. Connection Health Check (/test/{docId})
-    // Read-only single-doc check for testConnection() startup verification
     match /test/{docId} {
       allow get: if true;
       allow list, write: if false;
-    }
-
-    // 5. Default Deny Catch-All
-    match /{document=**} {
-      allow read, write: if false;
     }
   }
 }

@@ -6,6 +6,7 @@ import {
   ToolExecutionStatus,
   AutonomousTool,
 } from "../types";
+import { getAuthHeaders } from "./api";
 
 // ============================================================================
 // 1. Action Fingerprinting & Loop Prevention Helpers
@@ -245,9 +246,10 @@ export const documentAnalyzerTool: ToolDefinition = {
   async execute(input: any): Promise<NormalizedToolResult> {
     const startTime = Date.now();
     try {
+      const authHeaders = await getAuthHeaders();
       const response = await fetch("/api/document-analyze", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
           text: String(input.text).slice(0, 50000), // Max payload cap
           fileName: input.fileName || "Document.txt",
@@ -320,9 +322,10 @@ export const webGroundingTool: ToolDefinition = {
   async execute(input: any): Promise<NormalizedToolResult> {
     const startTime = Date.now();
     try {
+      const authHeaders = await getAuthHeaders();
       const response = await fetch("/api/google-search-grounding", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({
           query: String(input.query).trim().slice(0, 300),
           language: input.language || "om",
@@ -411,9 +414,10 @@ export const connectorsWebhookTool: ToolDefinition = {
         };
       }
 
+      const authHeaders = await getAuthHeaders();
       const response = await fetch("/api/connectors/webhook", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify(input),
       });
 

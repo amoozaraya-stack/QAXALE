@@ -11,6 +11,7 @@ import {
   Lock,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext";
+import { safeLocalStorageGet, safeLocalStorageSet } from "../../utils/safeBrowser";
 
 export const ResponsibleGuardrailTool: React.FC = () => {
   const { language, setActiveTab, createConversation, addMessageToActiveConversation } = useApp();
@@ -37,39 +38,42 @@ export const ResponsibleGuardrailTool: React.FC = () => {
 
   useEffect(() => {
     try {
-      const storedCooloff = localStorage.getItem("qaxale_cooloff_until");
+      const storedCooloff = safeLocalStorageGet("qaxale_cooloff_until");
       if (storedCooloff) {
         const val = parseInt(storedCooloff, 10);
-        if (val > Date.now()) setCooloffActiveUntil(val);
+        if (!isNaN(val) && val > Date.now()) setCooloffActiveUntil(val);
       }
-      const storedLimit = localStorage.getItem("qaxale_daily_loss_limit");
-      if (storedLimit) setDailyLossLimit(parseInt(storedLimit, 10));
+      const storedLimit = safeLocalStorageGet("qaxale_daily_loss_limit");
+      if (storedLimit) {
+        const parsed = parseInt(storedLimit, 10);
+        if (!isNaN(parsed) && parsed > 0) setDailyLossLimit(parsed);
+      }
     } catch (e) {
-      console.error(e);
+      console.error("[QAXALE Guardrails] Storage read error:", e);
     }
   }, []);
 
   const startCooloff = () => {
     const until = Date.now() + cooloffMinutes * 60 * 1000;
     setCooloffActiveUntil(until);
-    try {
-      localStorage.setItem("qaxale_cooloff_until", until.toString());
-    } catch {}
+    safeLocalStorageSet("qaxale_cooloff_until", until.toString());
   };
 
   const cancelCooloff = () => {
     setCooloffActiveUntil(null);
     try {
-      localStorage.removeItem("qaxale_cooloff_until");
+      if (typeof window !== "undefined" && window.localStorage) {
+        window.localStorage.removeItem("qaxale_cooloff_until");
+      }
     } catch {}
   };
 
   const saveDailyLimit = () => {
-    try {
-      localStorage.setItem("qaxale_daily_loss_limit", dailyLossLimit.toString());
+    const res = safeLocalStorageSet("qaxale_daily_loss_limit", dailyLossLimit.toString());
+    if (res.ok) {
       setLimitSaved(true);
       setTimeout(() => setLimitSaved(false), 2000);
-    } catch {}
+    }
   };
 
   // Calculations for Escalation / Sunk Cost
